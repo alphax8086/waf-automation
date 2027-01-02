@@ -6,7 +6,7 @@ General npm publishing checklist, checked against `waf-automation`'s current sta
 
 - [x] Name available on npm (`npm view <name>`) — `waf-automation` confirmed free (`waf` was taken)
 - [x] Accurate `description`, `keywords`
-- [x] `repository`/`homepage`/`bugs` point to the real GitHub URL — confirmed matching the actual `git remote` (`Sahil-4/waf-automation`)
+- [x] `repository`/`homepage`/`bugs` point to the real GitHub URL — confirmed matching the actual `git remote` (`alphax8086/waf-automation`)
 - [x] `author` set
 
 ## Versioning

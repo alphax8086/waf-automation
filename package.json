@@ -35,15 +35,15 @@
     "web-scraping",
     "automation"
   ],
-  "author": "Sahil-4",
+  "author": "alphax8086",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sahil-4/waf-automation.git"
+    "url": "git+https://github.com/alphax8086/waf-automation.git"
   },
-  "homepage": "https://github.com/sahil-4/waf-automation#readme",
+  "homepage": "https://github.com/alphax8086/waf-automation#readme",
   "bugs": {
-    "url": "https://github.com/sahil-4/waf-automation/issues"
+    "url": "https://github.com/alphax8086/waf-automation/issues"
   },
   "engines": {
     "node": ">=20"
