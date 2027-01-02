@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/alphax8086/waf-automation/compare/waf-automation-v0.3.1...waf-automation-v0.4.0) (2027-01-02)
+
+
+### Features
+
+* check configs strictly and fix hangs, leaks and false passes ([19ab42c](https://github.com/alphax8086/waf-automation/commit/19ab42c614ee5717b5d7b24f7365833eec4b6b49))
+* check configs strictly and fix hangs, leaks and false passes ([f05395e](https://github.com/alphax8086/waf-automation/commit/f05395e4ce83b909d175e0d841104eccf7d8dee1))
+
+
+### Bug Fixes
+
+* watch popups from their first response ([5bc7e2d](https://github.com/alphax8086/waf-automation/commit/5bc7e2d5314756aa303ae917f4c7f106d97d28bd))
+
 ## [0.3.1](https://github.com/Sahil-4/waf-automation/compare/waf-automation-v0.3.0...waf-automation-v0.3.1) (2026-12-05)
 
 
