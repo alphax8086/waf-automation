@@ -240,3 +240,16 @@ describe('Logger — escaped forms of a secret', () => {
     expect(logger.redactValue(`[${encoded}]`)).toBe('[***]');
   });
 });
+
+describe('Logger — redactValue edge cases', () => {
+  it('masks a secret the page shows without its surrounding whitespace', () => {
+    const logger = new Logger();
+    logger.registerSecret('  hunter-two\n');
+    expect(logger.redactValue('typed [hunter-two]')).toBe('typed [***]');
+  });
+
+  it('keeps a date readable instead of turning it into an empty object', () => {
+    const at = new Date('2026-01-02T03:04:05.000Z');
+    expect(new Logger().redactValue({ at })).toEqual({ at: '2026-01-02T03:04:05.000Z' });
+  });
+});

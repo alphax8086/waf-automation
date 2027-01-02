@@ -61,7 +61,13 @@ describe('assert-text', () => {
 
   it('fails with the label, expected and actual values', async () => {
     await expect(
-      run({ label: 'Title', selector: '#heading', argument: 'wrong text', mode: 'equals' }),
+      run({
+        label: 'Title',
+        selector: '#heading',
+        argument: 'wrong text',
+        mode: 'equals',
+        timeout: 300,
+      }),
     ).rejects.toThrow(
       'Assertion failed [Title] (assert-text): expected equals "wrong text", got "Sample Page"',
     );
@@ -126,7 +132,7 @@ describe('assert-url', () => {
   });
 
   it('fails for a different URL', async () => {
-    await expect(run({ argument: 'other-page.html' })).rejects.toThrow(
+    await expect(run({ argument: 'other-page.html', timeout: 300 })).rejects.toThrow(
       `expected contains "other-page.html", got "${fixtureUrl}"`,
     );
   });
@@ -142,9 +148,9 @@ describe('assert-value', () => {
   });
 
   it('fails for a different value', async () => {
-    await expect(run({ selector: '#prefilled-input', argument: 'other' })).rejects.toThrow(
-      'expected contains "other", got "prefilled text"',
-    );
+    await expect(
+      run({ selector: '#prefilled-input', argument: 'other', timeout: 300 }),
+    ).rejects.toThrow('expected contains "other", got "prefilled text"');
   });
 
   it('reports a missing element in the assertion format', async () => {
@@ -170,8 +176,14 @@ describe('assert-count', () => {
     ['gte', '5'],
     ['lte', '3'],
   ] as const)('fails for %s %s', async (op, argument) => {
-    await expect(run({ selector: '.item', op, argument })).rejects.toThrow(
+    await expect(run({ selector: '.item', op, argument, timeout: 300 })).rejects.toThrow(
       `expected count ${op} ${argument}, got 4`,
+    );
+  });
+
+  it.each([undefined, '', 'four'])('throws a config error for argument %j', async (argument) => {
+    await expect(run({ selector: '.item', op: 'gte', argument })).rejects.toThrow(
+      AssertionConfigError,
     );
   });
 
@@ -179,6 +191,37 @@ describe('assert-count', () => {
     await expect(run({ selector: '.item', op: op as Step['op'], argument: '4' })).rejects.toThrow(
       AssertionConfigError,
     );
+  });
+});
+
+// each check is false when the step starts and true shortly after
+describe('assertions wait for the page to catch up', () => {
+  const later = (code: string) => page.evaluate(`setTimeout(() => { ${code} }, 300)`);
+
+  it('assert-text', async () => {
+    await later("document.getElementById('heading').textContent = 'Saved'");
+    await expect(
+      check(assertText, { selector: '#heading', argument: 'Saved' }, 'assert-text'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('assert-value', async () => {
+    await later("document.getElementById('prefilled-input').value = 'Saved'");
+    await expect(
+      check(assertValue, { selector: '#prefilled-input', argument: 'Saved' }, 'assert-value'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('assert-url', async () => {
+    await later("location.hash = 'saved'");
+    await expect(check(assertUrl, { argument: '#saved' }, 'assert-url')).resolves.toBeUndefined();
+  });
+
+  it('assert-count', async () => {
+    await later("document.querySelector('.item').remove()");
+    await expect(
+      check(assertCount, { selector: '.item', op: 'eq', argument: '3' }, 'assert-count'),
+    ).resolves.toBeUndefined();
   });
 });
 

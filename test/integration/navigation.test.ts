@@ -45,6 +45,47 @@ describe('navigate', () => {
   });
 });
 
+describe('page-load options', () => {
+  const pollingUrl = 'https://waf-test.invalid/polling';
+
+  // always has a request in flight, so the network never goes idle
+  beforeEach(async () => {
+    await page.route('**://waf-test.invalid/**', (route) =>
+      route.request().url() === pollingUrl
+        ? route.fulfill({
+            contentType: 'text/html',
+            body: '<title>Polling</title><script>setInterval(() => fetch("/ping"), 100)</script>',
+          })
+        : route.fulfill({ body: 'ok' }),
+    );
+  });
+
+  it('gives up after the step timeout, not the 30s default', async () => {
+    const start = Date.now();
+
+    await expect(
+      navigate(
+        { action: 'navigate', argument: pollingUrl, timeout: 1000 },
+        makeContext(),
+        page,
+        browser,
+        new Logger(),
+      ),
+    ).rejects.toThrow(/1000ms/);
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+
+  it('opens and reloads a page that never goes idle with waitUntil: load', async () => {
+    const options = { waitUntil: 'load', timeout: 5000 } as const;
+    const args = [makeContext(), page, browser, new Logger()] as const;
+
+    await navigate({ action: 'navigate', argument: pollingUrl, ...options }, ...args);
+    await reload({ action: 'reload', ...options }, ...args);
+
+    expect(await page.title()).toBe('Polling');
+  });
+});
+
 describe('reload', () => {
   it('resets in-page state (a filled input goes back to its original value)', async () => {
     await page.fill('#text-input', 'typed before reload');

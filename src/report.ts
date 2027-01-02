@@ -69,15 +69,18 @@ function runFailureCase(result: RunResult): string | undefined {
   return `<testcase name="run (waf)" time="0.000">\n      <failure message="${message}" type="failed">${message}</failure>\n    </testcase>`;
 }
 
-/** The step log as JUnit XML: one suite, one testcase per entry, times in seconds. */
+/** The step log as JUnit XML: one suite, times in seconds. One testcase per entry, except
+ * blocks that failed only because a step inside them did. */
 export function buildJUnitReport(result: RunResult, suiteName: string): string {
-  const cases = result.log.map(testCase);
+  // a block that only repeats its child's failure would count that failure again
+  const entries = result.log.filter((entry) => !entry.fromChild);
+  const cases = entries.map(testCase);
   const runFailure = runFailureCase(result);
   if (runFailure !== undefined) {
     cases.push(runFailure);
   }
-  const failures = result.log.filter(isFailure).length + (runFailure === undefined ? 0 : 1);
-  const skipped = result.log.filter((e) => e.status === 'skipped').length;
+  const failures = entries.filter(isFailure).length + (runFailure === undefined ? 0 : 1);
+  const skipped = entries.filter((e) => e.status === 'skipped').length;
   const attributes = [
     `name="${escapeXml(suiteName)}"`,
     `tests="${cases.length}"`,

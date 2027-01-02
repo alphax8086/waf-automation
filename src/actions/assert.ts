@@ -5,6 +5,7 @@ import type { Logger } from '../logger';
 import { resolveSelector } from './wait';
 
 const DEFAULT_TIMEOUT_MS = 10000;
+const POLL_MS = 100;
 const NOT_FOUND = '<element not found>';
 
 /** A mistake in the step config, not an assertion result. `soft: true` must not soften it. */
@@ -15,8 +16,13 @@ export class AssertionConfigError extends Error {
   }
 }
 
-function assertionError(step: Step, detail: string): Error {
-  return new Error(`Assertion failed [${step.label ?? step.action}] (${step.action}): ${detail}`);
+/** The page does not match yet. Unlike any other error, it may pass on a later look. */
+class AssertionFailure extends Error {}
+
+function assertionError(step: Step, detail: string): AssertionFailure {
+  return new AssertionFailure(
+    `Assertion failed [${step.label ?? step.action}] (${step.action}): ${detail}`,
+  );
 }
 
 // Replaces only Playwright's timeout; other errors (bad selector, closed page) pass through.
@@ -50,16 +56,60 @@ function compare(step: Step, actual: string): void {
   }
 }
 
-async function waitForElement(step: Step, page: Page, selector: string): Promise<void> {
-  await failOnTimeout(
-    page.waitForSelector(selector, { timeout: step.timeout ?? DEFAULT_TIMEOUT_MS }),
-    mismatch(step, NOT_FOUND),
-  );
+/**
+ * Repeats `check` until it stops throwing an assertion failure or the step timeout runs out, then
+ * throws the last failure. Any other error is thrown at once. As in Playwright, 0 is no limit.
+ * `check` gets the time left, for its own waits.
+ */
+async function poll(step: Step, check: (timeLeft: number) => Promise<void> | void): Promise<void> {
+  const timeout = step.timeout ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    try {
+      // never so short that reading an element that is there could time out
+      await check(timeout === 0 ? 0 : Math.max(deadline - Date.now(), 1000));
+      return;
+    } catch (err) {
+      const mayPassLater =
+        err instanceof AssertionFailure ||
+        // the page is navigating, and the next look sees the new one
+        (err instanceof Error && err.message.includes('Execution context was destroyed'));
+      if (!mayPassLater || (timeout !== 0 && Date.now() + POLL_MS > deadline)) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  }
+}
+
+/** Waits for the element to be visible, then for what `read` returns to match `argument`. */
+async function pollElement(
+  step: Step,
+  page: Page,
+  selector: string,
+  read: (options: { timeout: number }) => Promise<string>,
+): Promise<void> {
+  const start = Date.now();
+  const timeout = step.timeout ?? DEFAULT_TIMEOUT_MS;
+  await failOnTimeout(page.waitForSelector(selector, { timeout }), mismatch(step, NOT_FOUND));
+  const left = timeout === 0 ? 0 : Math.max(timeout - (Date.now() - start), 1);
+  await poll({ ...step, timeout: left }, async (timeLeft) => {
+    let actual: string;
+    try {
+      actual = await read({ timeout: timeLeft });
+    } catch (err) {
+      if (!(err instanceof errors.TimeoutError)) {
+        throw err;
+      }
+      throw mismatch(step, NOT_FOUND);
+    }
+    compare(step, actual);
+  });
 }
 
 /**
- * Checks an element's trimmed text against `argument`, using `mode` (default `contains`).
- * Throws if the element does not appear in time or the text does not match.
+ * Waits for an element's trimmed text to match `argument`, using `mode` (default `contains`).
+ * Throws if the element does not appear or the text does not match in time.
  */
 export async function assertText(
   step: Step,
@@ -70,8 +120,9 @@ export async function assertText(
 ): Promise<void> {
   const selector = resolveSelector(step);
   logger.info(`Asserting text of "${selector}"`);
-  await waitForElement(step, page, selector);
-  compare(step, ((await page.textContent(selector)) ?? '').trim());
+  await pollElement(step, page, selector, async (options) =>
+    ((await page.textContent(selector, options)) ?? '').trim(),
+  );
 }
 
 /** Throws if no element matching `selector` becomes visible within the timeout. */
@@ -115,7 +166,7 @@ export async function assertNotExists(
   );
 }
 
-/** Checks the current page URL against `argument`, using `mode` (default `contains`). */
+/** Waits for the page URL to match `argument`, using `mode` (default `contains`). */
 export function assertUrl(
   step: Step,
   _context: RuntimeContext,
@@ -124,16 +175,12 @@ export function assertUrl(
   logger: Logger,
 ): Promise<void> {
   logger.info('Asserting page URL');
-  // Not `async` (nothing to await), so wrap to turn a synchronous throw into a rejection.
-  return new Promise((resolve) => {
-    compare(step, page.url());
-    resolve();
-  });
+  return poll(step, () => compare(step, page.url()));
 }
 
 /**
- * Checks an input's value against `argument`, using `mode` (default `contains`).
- * Throws if the element does not appear in time or the value does not match.
+ * Waits for an input's value to match `argument`, using `mode` (default `contains`).
+ * Throws if the element does not appear or the value does not match in time.
  */
 export async function assertValue(
   step: Step,
@@ -144,13 +191,12 @@ export async function assertValue(
 ): Promise<void> {
   const selector = resolveSelector(step);
   logger.info(`Asserting value of "${selector}"`);
-  await waitForElement(step, page, selector);
-  compare(step, await page.inputValue(selector));
+  await pollElement(step, page, selector, (options) => page.inputValue(selector, options));
 }
 
 /**
- * Compares the number of elements matching `selector` with `argument`, using `op`.
- * Does not wait. Throws `AssertionConfigError` if `op` is missing or unknown.
+ * Waits for the number of elements matching `selector` to compare with `argument` as `op` says.
+ * Throws `AssertionConfigError` if `op` is missing or unknown, or `argument` is not a number.
  */
 export async function assertCount(
   step: Step,
@@ -170,12 +216,18 @@ export async function assertCount(
   }
 
   const selector = resolveSelector(step);
-  const expected = Number(step.argument ?? '');
-  logger.info(`Asserting count of "${selector}"`);
-  const count = (await page.$$(selector)).length;
-  if (!comparisons[op](count, expected)) {
-    throw assertionError(step, `expected count ${op} ${expected}, got ${count}`);
+  const argument = step.argument ?? '';
+  const expected = Number(argument);
+  if (argument.trim() === '' || Number.isNaN(expected)) {
+    throw new AssertionConfigError(`assert-count requires a number, got "${argument}"`);
   }
+  logger.info(`Asserting count of "${selector}"`);
+  await poll(step, async () => {
+    const count = (await page.$$(selector)).length;
+    if (!comparisons[op](count, expected)) {
+      throw assertionError(step, `expected count ${op} ${expected}, got ${count}`);
+    }
+  });
 }
 
 /** Compares `argument` (expected) with `target` (actual). Both arrive already interpolated. */

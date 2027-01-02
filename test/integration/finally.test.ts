@@ -12,6 +12,7 @@ const failingAssert: Step = {
   label: 'failing assertion',
   selector: '#heading',
   argument: 'not on the page',
+  timeout: 300,
 };
 // the scraped text proves the click reached the page the main run left open
 const cleanup: Step[] = [

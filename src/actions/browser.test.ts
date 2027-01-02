@@ -11,7 +11,7 @@ import type { Step, WafConfig } from '../index';
 
 vi.mock('playwright', () => {
   const mockPage = { goto: vi.fn().mockResolvedValue(undefined), on: vi.fn() };
-  const mockContext = { newPage: vi.fn().mockResolvedValue(mockPage) };
+  const mockContext = { newPage: vi.fn().mockResolvedValue(mockPage), on: vi.fn() };
   const mockBrowser = {
     newContext: vi.fn().mockResolvedValue(mockContext),
     close: vi.fn().mockResolvedValue(undefined),
@@ -214,6 +214,45 @@ describe('browserOpen — initial navigation', () => {
     expect(page.goto).not.toHaveBeenCalled();
   });
 
+  it('passes timeout and waitUntil to the first navigation', async () => {
+    const browser = await chromium.launch();
+    const page = await (await browser.newContext()).newPage();
+    const step: Step = {
+      action: 'browser-open',
+      argument: 'https://example.com',
+      timeout: 500,
+      waitUntil: 'load',
+    };
+
+    await browserOpen(step, makeContext(), null, null, new Logger(), makeConfig());
+
+    expect(page.goto).toHaveBeenCalledWith('https://example.com', {
+      waitUntil: 'load',
+      timeout: 500,
+    });
+  });
+
+  it('closes the browser and rethrows when the first navigation fails', async () => {
+    const browser = await chromium.launch();
+    const page = await (await browser.newContext()).newPage();
+    const failure = new Error('refused');
+    vi.mocked(page.goto).mockRejectedValueOnce(failure);
+    const context = makeContext();
+
+    await expect(
+      browserOpen(
+        { action: 'browser-open', argument: 'https://example.com' },
+        context,
+        null,
+        null,
+        new Logger(),
+        makeConfig(),
+      ),
+    ).rejects.toBe(failure);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(await context.closeBrowsers()).toBe(0);
+  });
+
   it('returns the browser and page handle', async () => {
     const handle = await browserOpen(
       { action: 'browser-open' },
@@ -307,5 +346,52 @@ describe('browserClose', () => {
       new Logger(),
     );
     expect(browser.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing when no browser is open, as after a failed browser-open', async () => {
+    await expect(
+      browserClose(
+        { action: 'browser-close' },
+        makeContext(),
+        null as unknown as Page,
+        null,
+        new Logger(),
+      ),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('dialogs', () => {
+  async function answer(dialogs: WafConfig['browser']['dialogs'], type: string) {
+    const browser = await chromium.launch();
+    const page = await (await browser.newContext()).newPage();
+    const logger = new Logger();
+    const warn = vi.spyOn(logger, 'warn');
+    await browserOpen(
+      { action: 'browser-open' },
+      makeContext(),
+      null,
+      null,
+      logger,
+      makeConfig({ dialogs }),
+    );
+    const handler = vi.mocked(page.on).mock.calls.find(([name]) => String(name) === 'dialog')?.[1];
+    const dialog = {
+      type: () => type,
+      message: () => 'Sure?',
+      accept: vi.fn().mockResolvedValue(undefined),
+      dismiss: vi.fn().mockResolvedValue(undefined),
+    };
+    (handler as unknown as (d: typeof dialog) => void)(dialog);
+    return { accepted: dialog.accept.mock.calls.length === 1, warned: warn.mock.calls.length > 0 };
+  }
+
+  it.each([
+    [undefined, 'confirm', { accepted: false, warned: true }],
+    ['dismiss', 'confirm', { accepted: false, warned: false }],
+    ['accept', 'confirm', { accepted: true, warned: false }],
+    ['dismiss', 'beforeunload', { accepted: true, warned: false }],
+  ] as const)('with dialogs: %s answers a %s', async (dialogs, type, expected) => {
+    expect(await answer(dialogs, type)).toEqual(expected);
   });
 });

@@ -5,13 +5,16 @@ import { RuntimeContext, type NetworkEvent } from './context';
 import { loadConfig } from './loader';
 import { executeSteps } from './executor';
 import { validateTokens } from './env';
+import { BreakSignal } from './actions/control';
 import { setConfigDir } from './fragment';
 import { validateDefaultTimeout, validateRetry } from './retry';
+import { validateConfigShape } from './validate';
 import { reportNetworkEvents, validateNetwork, waitForPendingRequests } from './network';
 
 export type ActionType =
   | 'browser-open'
   | 'browser-close'
+  | 'switch-tab'
   | 'navigate'
   | 'reload'
   | 'go-back'
@@ -55,8 +58,9 @@ export type ActionType =
 export interface Condition {
   type: 'element-exists' | 'context-equals' | 'context-greater-than' | 'context-contains';
   selector?: string;
+  /** Context key, or a dot path into a stored object such as `item.name`. */
   key?: string;
-  value?: string | number;
+  value?: string | number | boolean;
 }
 
 export interface Step {
@@ -73,6 +77,11 @@ export interface Step {
   target?: string;
   onError?: 'fail' | 'ignore';
   timeout?: number;
+  /**
+   * What `browser-open`, `navigate`, `reload` and `go-back` wait for. Defaults to
+   * `'networkidle'`, which a page that keeps sending requests never reaches; use `'load'` there.
+   */
+  waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
   /**
    * Which state `wait-for-selector` waits for. Defaults to `'visible'`. Other actions ignore it,
    * and `ifExists` always waits for `'attached'`. An invalid value is rejected by Playwright.
@@ -152,6 +161,11 @@ export interface WafConfig {
      * `ifExists`, `navigate`, `reload`, `go-back` or the first load of `browser-open`.
      */
     defaultTimeout?: number;
+    /**
+     * Answer to every `alert`, `confirm` and `prompt`. Defaults to `'dismiss'`, which is
+     * "Cancel". A "leave this page?" dialog is always accepted.
+     */
+    dialogs?: 'accept' | 'dismiss';
   };
   variables?: Record<string, string>;
   /**
@@ -223,6 +237,7 @@ export async function run(options: {
     config = typeof options.config === 'string' ? await loadConfig(options.config) : options.config;
     // Before dry-run and execution, so a bad token never reaches a browser.
     validateTokens(config);
+    validateConfigShape(config);
     validateNetwork(config.network);
     validateRetry(config);
     validateDefaultTimeout(config.browser.defaultTimeout);
@@ -283,6 +298,8 @@ export async function run(options: {
     typeof options.config === 'string' ? path.dirname(path.resolve(options.config)) : process.cwd(),
   );
 
+  // Each top-level step with the log length when it started, so a log entry can be traced back.
+  const started: { step: Step; logStart: number }[] = [];
   let mainThrew = false;
   try {
     await executeSteps(
@@ -297,9 +314,15 @@ export async function run(options: {
         page = newPage;
         browser = newBrowser;
       },
+      (step) => started.push({ step, logStart: logger.getLogs().length }),
     );
-  } catch {
+  } catch (err) {
     mainThrew = true;
+    // The one throw that logs no step. The config's own steps are checked up front, so this is a
+    // fragment with a `break` that was not used inside a loop.
+    if (err instanceof BreakSignal) {
+      logger.error(err.message);
+    }
   }
   // before cleanup, so a late response from the main steps cannot fail a cleanup step
   let lateNetworkFailure = await checkLateResponses(context, logger, () => logger.getLogs());
@@ -333,6 +356,12 @@ export async function run(options: {
     logger.appendConsoleErrors(context.drainConsoleErrors(), logStart);
   }
 
+  // a browser left open would keep the process alive
+  const leftOpen = await context.closeBrowsers();
+  if (leftOpen > 0) {
+    logger.info(`Closed ${leftOpen} browser(s) that no step had closed`);
+  }
+
   const logs = logger.getLogs();
   const mainLogs = logs.filter((l) => l.phase === 'main');
   const finallyLogs = logs.filter((l) => l.phase === 'finally');
@@ -340,16 +369,11 @@ export async function run(options: {
 
   let failedStep: Step | null = null;
   if (mainThrew) {
-    const lastFailed = [...mainLogs].reverse().find((l) => l.status === 'failed');
-    if (lastFailed !== undefined) {
-      failedStep = config.steps[lastFailed.stepIndex] ?? null;
-    }
+    failedStep = started.at(-1)?.step ?? null;
   } else if (softFailures.length > 0) {
-    // stepIndex is only correct for a top-level soft failure. One logged inside a nested
-    // loop/if/if-else block indexes into the wrong array and can resolve to an unrelated
-    // top-level step, not just null, because soft failures (unlike thrown errors) never
-    // propagate up to get re-logged at the right index. Known limitation: see .claude/CONTEXT.md.
-    failedStep = config.steps[softFailures[0].stepIndex] ?? null;
+    // main entries come first in the log, so this index is comparable with `logStart`
+    const firstSoft = logs.indexOf(softFailures[0]);
+    failedStep = started.filter(({ logStart }) => logStart <= firstSoft).at(-1)?.step ?? null;
   }
 
   // Same rule for both phases: a failure swallowed by `onError: ignore` does not count.

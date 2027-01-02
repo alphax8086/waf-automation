@@ -1,3 +1,4 @@
+import type { Browser } from 'playwright';
 import type { Step, WafConfig } from './index';
 import type { Logger } from './logger';
 
@@ -23,6 +24,8 @@ export class RuntimeContext {
   private logger: Logger;
   private pendingFinally: Step[][] = [];
   private preResolved: WeakSet<Step> = new WeakSet();
+  private unresolved: WeakMap<Step, string[]> = new WeakMap();
+  private openBrowsers: Set<Browser> = new Set();
   private untaggedNetwork: UntaggedNetworkEvent[] = [];
   private networkEvents: NetworkEvent[] = [];
   private pendingConsoleErrors: string[] = [];
@@ -68,6 +71,32 @@ export class RuntimeContext {
     return this.preResolved.has(step);
   }
 
+  /** Records the tokens that could not be resolved in an interpolated step. */
+  markUnresolved(step: Step, tokens: string[]): void {
+    this.unresolved.set(step, tokens);
+  }
+
+  getUnresolved(step: Step): string[] {
+    return this.unresolved.get(step) ?? [];
+  }
+
+  /** Remembers a launched browser, so the run can close it if no step does. */
+  trackBrowser(browser: Browser): void {
+    this.openBrowsers.add(browser);
+  }
+
+  untrackBrowser(browser: Browser): void {
+    this.openBrowsers.delete(browser);
+  }
+
+  /** Closes every browser still tracked and returns how many there were. Never throws. */
+  async closeBrowsers(): Promise<number> {
+    const open = [...this.openBrowsers];
+    this.openBrowsers.clear();
+    await Promise.all(open.map((browser) => browser.close().catch(() => {})));
+    return open.length;
+  }
+
   /** Buffers a response until a step is there to attribute it to. */
   recordNetworkEvent(event: UntaggedNetworkEvent): void {
     this.untaggedNetwork.push(event);
@@ -98,7 +127,7 @@ export class RuntimeContext {
     return drained;
   }
 
-  /** Marks an error whose failure evidence is already saved. Non-objects cannot be marked. */
+  /** Marks an error the step it came from has already handled. Non-objects cannot be marked. */
   markCaptured(error: unknown): void {
     if (typeof error === 'object' && error !== null) {
       this.capturedErrors.add(error);
@@ -109,27 +138,36 @@ export class RuntimeContext {
     return typeof error === 'object' && error !== null && this.capturedErrors.has(error);
   }
 
-  interpolate(str: string): string {
+  /**
+   * Looks up a context key. An exact key wins, so names containing dots keep working; otherwise
+   * it is read as a dot path into stored objects and arrays.
+   */
+  lookup(key: string): { found: boolean; value?: unknown } {
+    if (this.store.has(key)) {
+      return { found: true, value: this.store.get(key) };
+    }
+    const [root, ...path] = key.split('.');
+    if (!this.store.has(root)) {
+      return { found: false };
+    }
+    let value = this.store.get(root);
+    for (const segment of path) {
+      if (typeof value !== 'object' || value === null || !Object.hasOwn(value, segment)) {
+        return { found: false };
+      }
+      value = (value as Record<string, unknown>)[segment];
+    }
+    return { found: true, value };
+  }
+
+  /** Replaces tokens in `str`. One that cannot be resolved is kept and passed to `onMissing`. */
+  interpolate(str: string, onMissing?: (token: string) => void): string {
     // One pass for both prefixes: a value pulled from ctx is never re-scanned for env tokens.
     return str.replace(/\{\{(ctx|env)\.([^}]+)\}\}/g, (_match, source: string, key: string) => {
       if (source === 'env') {
-        return this.resolveEnv(key);
+        return this.resolveEnv(key, onMissing);
       }
-      let found = this.store.has(key);
-      let val = this.store.get(key);
-      // An exact key wins, so names containing dots keep working; otherwise read it as a path.
-      if (!found) {
-        const [root, ...path] = key.split('.');
-        found = this.store.has(root);
-        val = this.store.get(root);
-        for (const segment of path) {
-          if (typeof val !== 'object' || val === null || !Object.hasOwn(val, segment)) {
-            found = false;
-            break;
-          }
-          val = (val as Record<string, unknown>)[segment];
-        }
-      }
+      const { found, value: val } = this.lookup(key);
       if (found) {
         if (val === null || val === undefined) return '';
         if (typeof val === 'string') return val;
@@ -137,14 +175,16 @@ export class RuntimeContext {
         return JSON.stringify(val);
       }
       this.logger.warn(`Interpolation token {{ctx.${key}}} not found in context — leaving as-is`);
+      onMissing?.(`{{ctx.${key}}}`);
       return `{{ctx.${key}}}`;
     });
   }
 
-  private resolveEnv(name: string): string {
+  private resolveEnv(name: string, onMissing?: (token: string) => void): string {
     const value = Object.hasOwn(process.env, name) ? process.env[name] : undefined;
     if (value === undefined) {
       this.logger.warn(`Interpolation token {{env.${name}}} is not set — leaving as-is`);
+      onMissing?.(`{{env.${name}}}`);
       return `{{env.${name}}}`;
     }
     this.logger.registerSecret(value);

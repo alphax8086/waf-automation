@@ -17,15 +17,24 @@ let tmpDir: string;
 beforeAll(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'waf-use-test-'));
   const files = {
-    'plain.json': { steps: [{ action: 'log' }] },
+    'plain.json': { steps: [{ action: 'log', argument: 'hi' }] },
     'cleanup.json': {
-      steps: [{ action: 'log' }],
-      finally: [{ action: 'click', selector: '#{{ctx.param.id}}', argument: '{{ctx.made}}' }],
+      steps: [{ action: 'log', argument: 'hi' }],
+      finally: [{ action: 'type', selector: '#{{ctx.param.id}}', argument: '{{ctx.made}}' }],
     },
-    'nested-steps.json': { steps: [{ action: 'log' }], finally: [{ action: 'loop', steps: [] }] },
+    'nested-steps.json': {
+      steps: [{ action: 'log', argument: 'hi' }],
+      finally: [{ action: 'loop', items: [1], steps: [] }],
+    },
     'nested-else.json': {
-      steps: [{ action: 'log' }],
-      finally: [{ action: 'if-else', elseSteps: [] }],
+      steps: [{ action: 'log', argument: 'hi' }],
+      finally: [
+        {
+          action: 'if-else',
+          condition: { type: 'element-exists', selector: '#x' },
+          elseSteps: [],
+        },
+      ],
     },
   };
   for (const [name, content] of Object.entries(files)) {
@@ -58,7 +67,13 @@ describe('useAction', () => {
 
     await use({ file: 'plain.json', with: { id: 'a', n: 1 } });
 
-    expect(executeSteps).toHaveBeenCalledWith([{ action: 'log' }], context, page, browser, logger);
+    expect(executeSteps).toHaveBeenCalledWith(
+      [{ action: 'log', argument: 'hi' }],
+      context,
+      page,
+      browser,
+      logger,
+    );
     expect(context.get('param')).toEqual({ id: 'a', n: 1 });
     expect(context.getFinallySteps()).toEqual([]);
   });

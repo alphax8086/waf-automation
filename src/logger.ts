@@ -11,6 +11,8 @@ export interface StepLogEntry {
   /** Page `console.error` messages and uncaught page errors picked up for this step. */
   consoleErrors?: string[];
   phase: 'main' | 'finally';
+  /** Set on a `loop`, `if`, `if-else` or `use` entry that only repeats a child step's failure. */
+  fromChild?: true;
 }
 
 // How a browser serializes a value in `page.content()`. Browsers differ on whether `<` and `>` are
@@ -53,6 +55,10 @@ export class Logger {
     for (const form of htmlForms(value)) {
       this.secrets.add(form);
     }
+    // a page or `scrape-text` drops surrounding whitespace, such as a trailing newline
+    if (value.trim() !== value) {
+      this.registerSecret(value.trim());
+    }
   }
 
   /** Returns a copy of strings, arrays and plain objects with secrets masked. */
@@ -62,6 +68,10 @@ export class Logger {
     }
     if (Array.isArray(value)) {
       return value.map((item) => this.redactValue(item));
+    }
+    // an unquoted YAML date; it has no keys of its own, so it would come out as {}
+    if (value instanceof Date) {
+      return value.toISOString();
     }
     if (typeof value === 'object' && value !== null) {
       return Object.fromEntries(
@@ -108,6 +118,7 @@ export class Logger {
     durationMs: number,
     rawError?: string,
     rawConsoleErrors: string[] = [],
+    fromChild = false,
   ): void {
     const error = rawError === undefined ? undefined : this.redact(rawError);
     const label = step.label ?? step.action;
@@ -121,6 +132,7 @@ export class Logger {
       error,
       phase: this.phase,
       ...(consoleErrors.length > 0 && { consoleErrors }),
+      ...(fromChild && { fromChild }),
     };
     this.logs.push(entry);
 

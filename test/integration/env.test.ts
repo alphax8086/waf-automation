@@ -46,8 +46,20 @@ describe('env values', () => {
         },
         { action: 'store-value', target: 'saved', argument: '{{env.ADMIN_PASSWORD}}' },
         { action: 'log', argument: 'saved is {{ctx.saved}}' },
-        { action: 'assert-value', selector: '#text-input', argument: 'wrong', soft: true },
-        { action: 'assert-value', selector: '#text-input', argument: 'wrong', mode: 'equals' },
+        {
+          action: 'assert-value',
+          selector: '#text-input',
+          argument: 'wrong',
+          soft: true,
+          timeout: 300,
+        },
+        {
+          action: 'assert-value',
+          selector: '#text-input',
+          argument: 'wrong',
+          mode: 'equals',
+          timeout: 300,
+        },
       ]),
     });
 

@@ -51,6 +51,12 @@ describe('buildResponseMatcher', () => {
     expect(matcher(fakeResponse('POST'))).toBe(true);
   });
 
+  it('compares the method without regard to case', () => {
+    const matcher = buildResponseMatcher({ url: '**/faqs', method: 'post' });
+    expect(matcher(fakeResponse('POST'))).toBe(true);
+    expect(matcher(fakeResponse('GET'))).toBe(false);
+  });
+
   it('requires the exact method when spec.method is set', () => {
     const matcher = buildResponseMatcher({ url: '**/faqs', method: 'POST' });
     expect(matcher(fakeResponse('POST'))).toBe(true);

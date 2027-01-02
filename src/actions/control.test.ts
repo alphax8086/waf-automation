@@ -66,6 +66,16 @@ describe('evaluateCondition', () => {
     expect(result).toBe(false);
   });
 
+  it('reads a value inside a stored object through a dotted key', async () => {
+    const ctx = makeContext();
+    ctx.set('created', { body: { ids: ['a7'] } });
+    const at = (key: string): Promise<boolean> =>
+      evaluateCondition({ type: 'context-equals', key, value: 'a7' }, ctx, page);
+
+    expect(await at('created.body.ids.0')).toBe(true);
+    await expect(at('created.body.nope')).rejects.toThrow(/"created\.body\.nope"/);
+  });
+
   it('context-equals: throws on a missing key instead of silently comparing against "undefined"', async () => {
     await expect(
       evaluateCondition(

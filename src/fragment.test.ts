@@ -23,11 +23,11 @@ async function load(name: string, content: string): ReturnType<typeof loadFragme
 
 describe('loadFragment', () => {
   it.each([
-    ['ok.yaml', 'steps:\n  - action: log\nfinally:\n  - action: reload\n'],
-    ['ok.json', '{"steps":[{"action":"log"}],"finally":[{"action":"reload"}]}'],
+    ['ok.yaml', 'steps:\n  - action: log\n    argument: hi\nfinally:\n  - action: reload\n'],
+    ['ok.json', '{"steps":[{"action":"log","argument":"hi"}],"finally":[{"action":"reload"}]}'],
   ])('loads %s without name or browser', async (name, content) => {
     expect(await load(name, content)).toEqual({
-      steps: [{ action: 'log' }],
+      steps: [{ action: 'log', argument: 'hi' }],
       finally: [{ action: 'reload' }],
     });
   });
@@ -59,6 +59,15 @@ describe('loadFragment', () => {
   });
 });
 
+describe('loadFragment — shape', () => {
+  it('rejects a mistyped step, naming the file and the step', async () => {
+    const content = '{"steps":[{"action":"log","arguement":"hi"}]}';
+    await expect(load('typo.json', content)).rejects.toThrow(
+      /Invalid fragment ".*typo\.json":\n {2}- steps\[0\]\.arguement: unknown key/,
+    );
+  });
+});
+
 describe('config directory', () => {
   const config: WafConfig = { name: 't', browser: { headless: true }, steps: [] };
 
@@ -71,10 +80,14 @@ describe('config directory', () => {
 
 describe('loadFragment — retry', () => {
   it.each([
-    ['steps', '{"steps":[{"action":"click","retry":{}}]}', /steps\[0\]: retry\.times/],
+    [
+      'steps',
+      '{"steps":[{"action":"click","selector":"#x","retry":{}}]}',
+      /steps\[0\]: retry\.times/,
+    ],
     [
       'finally',
-      '{"steps":[{"action":"log"}],"finally":[{"action":"click","retry":{"times":1},"waitForResponse":{"url":"x"}}]}',
+      '{"steps":[{"action":"log","argument":"hi"}],"finally":[{"action":"click","selector":"#x","retry":{"times":1},"waitForResponse":{"url":"x"}}]}',
       /finally\[0\]: retry cannot be combined/,
     ],
   ])('rejects an invalid retry in %s, naming the file', async (where, content, message) => {

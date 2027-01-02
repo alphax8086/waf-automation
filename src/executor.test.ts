@@ -779,4 +779,102 @@ describe('executeSteps — browser.defaultTimeout', () => {
     await dispatched({ action: 'click', ifExists: '#x', timeout: 5 });
     expect(waitForSelector).toHaveBeenLastCalledWith('#x', { state: 'attached', timeout: 5 });
   });
+
+  it.each(['browser-open', 'navigate', 'reload', 'go-back'] as const)(
+    'is not applied to %s, which only a step timeout changes',
+    async (action) => {
+      expect((await dispatched({ action })).timeout).toBeUndefined();
+      vi.mocked(dispatch).mockClear();
+      expect((await dispatched({ action, timeout: 5 })).timeout).toBe(5);
+    },
+  );
+});
+
+describe('executeSteps — unresolved tokens', () => {
+  const absentPage = {
+    waitForSelector: vi.fn().mockRejectedValue(new errors.TimeoutError('absent')),
+  } as unknown as Page;
+
+  it('fails the step before it runs, naming each token once', async () => {
+    const step: Step = { action: 'type', selector: '{{ctx.a}}', argument: '{{ctx.a}}{{ctx.b}}' };
+
+    await expect(
+      executeSteps([step], makeContext(), page, browser, new Logger(), config),
+    ).rejects.toThrow('Unresolved token(s): {{ctx.a}}, {{ctx.b}}');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('follows onError: ignore like any other failure', async () => {
+    const logger = new Logger();
+    const steps: Step[] = [
+      { action: 'log', argument: '{{ctx.missing}}', onError: 'ignore' },
+      { action: 'log', argument: 'next' },
+    ];
+
+    await executeSteps(steps, makeContext(), page, browser, logger, config);
+
+    expect(logger.getLogs().map((e) => e.status)).toEqual(['ignored', 'success']);
+  });
+
+  it('is not raised when ifExists skips the step', async () => {
+    const logger = new Logger();
+    const step: Step = { action: 'click', selector: '{{ctx.missing}}', ifExists: '#x' };
+
+    await executeSteps([step], makeContext(), absentPage, browser, logger, config);
+
+    expect(logger.getLogs().map((e) => e.status)).toEqual(['skipped']);
+  });
+});
+
+describe('executeSteps — nested failures', () => {
+  const nested: Step = {
+    action: 'loop',
+    items: [1],
+    steps: [{ action: 'click', selector: '#a' }],
+  };
+
+  // runs the loop's children once through the real executor and fails the click
+  function failInsideLoop(): void {
+    vi.mocked(dispatch).mockImplementation(async (step, ctx, pg, br, log, _cfg, runChildren) => {
+      if (step.action === 'loop') {
+        await runChildren(step.steps ?? [], ctx, pg, br, log);
+        return {};
+      }
+      throw new Error('boom');
+    });
+  }
+
+  it('marks only the enclosing entry as coming from a child', async () => {
+    failInsideLoop();
+    const logger = new Logger();
+
+    await expect(
+      executeSteps([nested], makeContext(), page, browser, logger, config),
+    ).rejects.toThrow('boom');
+
+    expect(logger.getLogs().map((e) => [e.action, e.fromChild])).toEqual([
+      ['click', undefined],
+      ['loop', true],
+    ]);
+  });
+
+  it('reports the start of top-level steps only', async () => {
+    failInsideLoop();
+    const started: Step[] = [];
+
+    await expect(
+      executeSteps(
+        [nested],
+        makeContext(),
+        page,
+        browser,
+        new Logger(),
+        config,
+        undefined,
+        (step) => started.push(step),
+      ),
+    ).rejects.toThrow('boom');
+
+    expect(started).toEqual([nested]);
+  });
 });
