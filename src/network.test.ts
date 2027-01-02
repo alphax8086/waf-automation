@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { Page } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 import {
   classifyStatus,
   parseThreshold,
@@ -78,33 +78,39 @@ describe('validateNetwork', () => {
   });
 });
 
-describe('watching a page', () => {
-  function fakePage() {
+describe('watching a browser context', () => {
+  function fakeContext() {
     const listeners = new Map<string, (arg?: unknown) => void>();
     const on = vi.fn((event: string, listener: (arg?: unknown) => void) => {
       listeners.set(event, listener);
     });
     const emit = (event: string, arg?: unknown): void => listeners.get(event)?.(arg);
-    return { page: { on } as unknown as Page, on, emit };
+    return { browserContext: { on } as unknown as BrowserContext, on, emit };
   }
-  const request = (url: string) => ({ url: () => url, method: () => 'GET' });
-  const response = (url: string, status: number) => ({
+  const tab = {} as Page;
+  const request = (url: string, page = tab, serviceWorker: object | null = null) => ({
+    url: () => url,
+    method: () => 'GET',
+    frame: () => ({ page: () => page }),
+    serviceWorker: () => serviceWorker,
+  });
+  const response = (url: string, status: number, source = request(url)) => ({
     url: () => url,
     status: () => status,
-    request: () => request(url),
+    request: () => source,
   });
 
   it('attaches nothing without failOn or warnOn', () => {
-    const { page, on } = fakePage();
-    watchNetwork(page, undefined, makeContext());
-    watchNetwork(page, { ignore: ['**'] }, makeContext());
+    const { browserContext, on } = fakeContext();
+    watchNetwork(browserContext, undefined, makeContext());
+    watchNetwork(browserContext, { ignore: ['**'] }, makeContext());
     expect(on).not.toHaveBeenCalled();
   });
 
   it('records only out-of-range responses that are not ignored', () => {
-    const { page, emit } = fakePage();
+    const { browserContext, emit } = fakeContext();
     const context = makeContext();
-    watchNetwork(page, { failOn: '>=500', ignore: ['**/skip'] }, context);
+    watchNetwork(browserContext, { failOn: '>=500', ignore: ['**/skip'] }, context);
 
     emit('response', response('http://a/ok', 200));
     emit('response', response('http://a/skip', 500));
@@ -115,15 +121,15 @@ describe('watching a page', () => {
     ]);
   });
 
-  it.each(['requestfinished', 'requestfailed', 'close'])(
+  it.each(['requestfinished', 'requestfailed', 'pageclose'])(
     'waits for an unfinished request until %s',
     async (event) => {
-      const { page, emit } = fakePage();
+      const { browserContext, emit } = fakeContext();
       const context = makeContext();
-      watchNetwork(page, { failOn: '>=500' }, context);
+      watchNetwork(browserContext, { failOn: '>=500' }, context);
       const pending = request('http://a/slow');
       emit('request', pending);
-      setTimeout(() => emit(event, pending), 60);
+      setTimeout(() => emit(event, event === 'pageclose' ? tab : pending), 60);
 
       const start = Date.now();
       await waitForPendingRequests(context, 5000);
@@ -134,9 +140,9 @@ describe('watching a page', () => {
   );
 
   it('gives up after the timeout, and does not wait for ignored URLs', async () => {
-    const { page, emit } = fakePage();
+    const { browserContext, emit } = fakeContext();
     const context = makeContext();
-    watchNetwork(page, { failOn: '>=500', ignore: ['**/poll'] }, context);
+    watchNetwork(browserContext, { failOn: '>=500', ignore: ['**/poll'] }, context);
 
     emit('request', request('http://a/poll'));
     let start = Date.now();
@@ -147,5 +153,46 @@ describe('watching a page', () => {
     start = Date.now();
     await waitForPendingRequests(context, 80);
     expect(Date.now() - start).toBeGreaterThanOrEqual(70);
+  });
+
+  it('keeps waiting for other tabs when one closes, and for a request with no page yet', async () => {
+    const opening = {
+      ...request('http://a/opening'),
+      frame: () => {
+        throw new Error('Frame for this navigation request is not available');
+      },
+    };
+    for (const other of [request('http://a/slow', {} as Page), opening]) {
+      const { browserContext, emit } = fakeContext();
+      const context = makeContext();
+      watchNetwork(browserContext, { failOn: '>=500' }, context);
+      emit('request', request('http://a/hanging'));
+      emit('request', other);
+      emit('pageclose', tab);
+
+      let start = Date.now();
+      await waitForPendingRequests(context, 80);
+      expect(Date.now() - start).toBeGreaterThanOrEqual(70);
+
+      emit('requestfinished', other);
+      start = Date.now();
+      await waitForPendingRequests(context, 5000);
+      expect(Date.now() - start).toBeLessThan(1000);
+    }
+  });
+
+  it('skips requests made by a service worker', async () => {
+    const { browserContext, emit } = fakeContext();
+    const context = makeContext();
+    watchNetwork(browserContext, { failOn: '>=500' }, context);
+    const fromWorker = request('http://a/bad', tab, {});
+
+    emit('request', fromWorker);
+    emit('response', response('http://a/bad', 500, fromWorker));
+
+    const start = Date.now();
+    await waitForPendingRequests(context, 5000);
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect(context.tagPendingNetworkEvents(0, 's')).toEqual([]);
   });
 });

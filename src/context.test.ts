@@ -91,6 +91,25 @@ describe('RuntimeContext', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('{{ctx.missing}}'));
   });
 
+  it('passes each unresolved token to onMissing', () => {
+    const ctx = new RuntimeContext(makeConfig(), new Logger());
+    const missing: string[] = [];
+    ctx.interpolate('{{ctx.a}} {{env.WAF_NOT_SET}}', (token) => missing.push(token));
+    expect(missing).toEqual(['{{ctx.a}}', '{{env.WAF_NOT_SET}}']);
+  });
+
+  it('closes each tracked browser once, even if one fails to close', async () => {
+    const ctx = new RuntimeContext(makeConfig(), new Logger());
+    const close = vi.fn().mockRejectedValue(new Error('gone'));
+    const untracked = { close: vi.fn() } as never;
+    ctx.trackBrowser({ close } as never);
+    ctx.trackBrowser(untracked);
+    ctx.untrackBrowser(untracked);
+    expect(await ctx.closeBrowsers()).toBe(1);
+    expect(await ctx.closeBrowsers()).toBe(0);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('interpolates multiple tokens in one string', () => {
     const ctx = new RuntimeContext(makeConfig(), new Logger());
     ctx.set('a', 'foo');

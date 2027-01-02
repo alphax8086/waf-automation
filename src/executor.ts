@@ -1,5 +1,5 @@
 import { errors, type Browser, type Page } from 'playwright';
-import type { Step, WafConfig } from './index';
+import type { ActionType, Step, WafConfig } from './index';
 import { HTTP_STATUS_LOAD_PREFIX, type RuntimeContext } from './context';
 import type { Logger } from './logger';
 import { dispatch } from './actions/index';
@@ -10,9 +10,13 @@ import { captureFailureEvidence } from './failure-evidence';
 // Must match the cookie fields env.ts collects tokens from.
 const COOKIE_TEXT_FIELDS = new Set(['name', 'value', 'url', 'domain', 'path']);
 
+// These keep Playwright's longer limit unless the step sets its own `timeout`.
+const PAGE_LOAD_ACTIONS = new Set<ActionType>(['browser-open', 'navigate', 'reload', 'go-back']);
+
 /**
  * Returns a copy of `step` with the tokens in its own fields resolved. Child `steps` are left
- * alone. A step already marked pre-resolved is returned as-is.
+ * alone. Tokens that cannot be resolved are kept and recorded with `context.markUnresolved`.
+ * A step already marked pre-resolved is returned as-is.
  */
 export function interpolateStep(step: Step, context: RuntimeContext): Step {
   // a second pass would expand tokens found inside resolved values, including env ones
@@ -20,8 +24,10 @@ export function interpolateStep(step: Step, context: RuntimeContext): Step {
     return step;
   }
 
+  const missing: string[] = [];
+  const resolve = (v: string): string => context.interpolate(v, (token) => missing.push(token));
   const interpolate = (v: string | undefined): string | undefined =>
-    v !== undefined ? context.interpolate(v) : undefined;
+    v !== undefined ? resolve(v) : undefined;
 
   const interpolated: Step = {
     ...step,
@@ -49,7 +55,7 @@ export function interpolateStep(step: Step, context: RuntimeContext): Step {
     interpolated.with = Object.fromEntries(
       Object.entries(params as NonNullable<Step['with']>).map(([key, value]) => [
         key,
-        typeof value === 'string' ? context.interpolate(value) : value,
+        typeof value === 'string' ? resolve(value) : value,
       ]),
     );
   }
@@ -62,15 +68,14 @@ export function interpolateStep(step: Step, context: RuntimeContext): Step {
         ? Object.fromEntries(
             Object.entries(cookie).map(([key, value]) => [
               key,
-              COOKIE_TEXT_FIELDS.has(key) && typeof value === 'string'
-                ? context.interpolate(value)
-                : value,
+              COOKIE_TEXT_FIELDS.has(key) && typeof value === 'string' ? resolve(value) : value,
             ]),
           )
         : cookie,
     ) as Step['cookies'];
   }
 
+  context.markUnresolved(interpolated, missing);
   return interpolated;
 }
 
@@ -97,7 +102,8 @@ async function isPresent(page: Page, selector: string, timeout: number): Promise
 /**
  * Runs `steps` in order and returns the final page/browser handle. Throws on the first step
  * that fails without `onError: ignore`. `onHandleChange` reports each new handle as it is
- * opened, so the caller still has it after a throw. Nested blocks do not report theirs.
+ * opened, and `onStepStart` each step, so the caller still has them after a throw. Nested blocks
+ * report neither.
  */
 export async function executeSteps(
   steps: Step[],
@@ -107,6 +113,7 @@ export async function executeSteps(
   logger: Logger,
   config: WafConfig,
   onHandleChange?: (page: Page, browser: Browser) => void,
+  onStepStart?: (step: Step) => void,
 ): Promise<{ page: Page; browser: Browser }> {
   let currentPage = page;
   let currentBrowser = browser;
@@ -115,6 +122,7 @@ export async function executeSteps(
     const raw = steps[i];
     const startMs = Date.now();
 
+    onStepStart?.(raw);
     logger.stepStart(i, raw);
 
     let step: Step = raw;
@@ -130,9 +138,19 @@ export async function executeSteps(
         continue;
       }
 
+      // left in place, a mistyped name would make a check such as `assert-not-exists` pass
+      const unresolved = context.getUnresolved(step);
+      if (unresolved.length > 0) {
+        throw new Error(`Unresolved token(s): ${[...new Set(unresolved)].join(', ')}`);
+      }
+
       // filled only now, so the `ifExists` check above keeps its own short default
       const { defaultTimeout } = config.browser;
-      if (step.timeout === undefined && defaultTimeout !== undefined) {
+      if (
+        step.timeout === undefined &&
+        defaultTimeout !== undefined &&
+        !PAGE_LOAD_ACTIONS.has(step.action)
+      ) {
         step = { ...step, timeout: defaultTimeout };
       }
 
@@ -188,16 +206,17 @@ export async function executeSteps(
       const message = err instanceof Error ? err.message : String(err);
 
       // the same error reaches every enclosing step; only the innermost one captures
-      if (!context.isCaptured(err)) {
+      const fromChild = context.isCaptured(err);
+      if (!fromChild) {
         context.markCaptured(err);
         const label = step.label ?? step.action;
         await captureFailureEvidence(config.failureDir, currentPage, label, logger);
       }
 
       if (raw.onError === 'ignore') {
-        logger.stepEnd(i, step, 'ignored', durationMs, message, consoleErrors);
+        logger.stepEnd(i, step, 'ignored', durationMs, message, consoleErrors, fromChild);
       } else {
-        logger.stepEnd(i, step, 'failed', durationMs, message, consoleErrors);
+        logger.stepEnd(i, step, 'failed', durationMs, message, consoleErrors, fromChild);
         throw err;
       }
     }

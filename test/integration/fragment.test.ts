@@ -65,7 +65,11 @@ describe('use — fragments shared by two modules', () => {
       config: config([
         useRecord('create'),
         // passes for the first module, fails once the second record exists
-        { action: 'assert-not-exists', selector: '[data-record="designation-1"]' },
+        {
+          action: 'assert-not-exists',
+          selector: '[data-record="designation-1"]',
+          timeout: 300,
+        },
       ]),
     });
 

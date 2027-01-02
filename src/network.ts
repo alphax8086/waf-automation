@@ -1,4 +1,4 @@
-import type { Page, Request } from 'playwright';
+import type { BrowserContext, Page, Request } from 'playwright';
 import type { WafConfig } from './index';
 import type { NetworkEvent, RuntimeContext } from './context';
 import type { Logger } from './logger';
@@ -78,43 +78,64 @@ export function validateNetwork(network: unknown): void {
   }
 }
 
-// Unfinished requests of every watched page, per run.
+// Unfinished requests of every watched browser context, per run.
 const pendingByRun = new WeakMap<RuntimeContext, Set<Request>[]>();
 
-/** Records out-of-range responses from `page` in `context`, if `failOn` or `warnOn` is set. */
+/** False when the request has no page yet, as for the first one of a tab that is opening. */
+function isFromPage(request: Request, page: Page): boolean {
+  try {
+    return request.frame().page() === page;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Records out-of-range responses from every page of `browserContext` in `context`, if `failOn` or
+ * `warnOn` is set. Call it before the first page opens.
+ */
 export function watchNetwork(
-  page: Page,
+  browserContext: BrowserContext,
   network: WafConfig['network'],
   context: RuntimeContext,
 ): void {
   if (network?.failOn === undefined && network?.warnOn === undefined) {
     return;
   }
-  const isIgnored = (url: string): boolean =>
-    (network.ignore ?? []).some((pattern) => matchesUrlPattern(url, pattern));
+  // a service worker repeats the requests it handles for a page, which are watched already
+  const isWatched = (request: Request): boolean =>
+    request.serviceWorker() === null &&
+    !(network.ignore ?? []).some((pattern) => matchesUrlPattern(request.url(), pattern));
 
   const pending = new Set<Request>();
   pendingByRun.set(context, [...(pendingByRun.get(context) ?? []), pending]);
 
-  page.on('request', (request) => {
-    if (!isIgnored(request.url())) {
+  browserContext.on('request', (request) => {
+    if (isWatched(request)) {
       pending.add(request);
     }
   });
-  page.on('requestfinished', (request) => pending.delete(request));
-  page.on('requestfailed', (request) => pending.delete(request));
+  browserContext.on('requestfinished', (request) => pending.delete(request));
+  browserContext.on('requestfailed', (request) => pending.delete(request));
   // a closed page never finishes its requests
-  page.on('close', () => pending.clear());
+  browserContext.on('pageclose', (page) => {
+    for (const request of pending) {
+      if (isFromPage(request, page)) {
+        pending.delete(request);
+      }
+    }
+  });
 
-  page.on('response', (response) => {
-    const url = response.url();
-    if (isIgnored(url)) {
+  browserContext.on('response', (response) => {
+    const request = response.request();
+    if (!isWatched(request)) {
       return;
     }
     const status = response.status();
     const severity = classifyStatus(status, network);
     if (severity !== undefined) {
-      context.recordNetworkEvent({ url, method: response.request().method(), status, severity });
+      const url = response.url();
+      context.recordNetworkEvent({ url, method: request.method(), status, severity });
     }
   });
 }

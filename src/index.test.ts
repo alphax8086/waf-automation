@@ -71,6 +71,7 @@ describe('run — headed override', () => {
       expect.anything(),
       expect.objectContaining({ browser: expect.objectContaining({ headless: false }) }),
       expect.any(Function),
+      expect.any(Function),
     );
   });
 
@@ -83,6 +84,7 @@ describe('run — headed override', () => {
       null,
       expect.anything(),
       expect.objectContaining({ browser: expect.objectContaining({ headless: true }) }),
+      expect.any(Function),
       expect.any(Function),
     );
   });
@@ -98,11 +100,12 @@ describe('run — success/failure mapping', () => {
   });
 
   it('on an executeSteps failure, returns status failed with the correct failedStep', async () => {
-    const failingStep = { action: 'click' as const, label: 'the failing step' };
+    const failingStep = { action: 'click' as const, selector: '#x', label: 'the failing step' };
     const config = makeConfig({ steps: [failingStep] });
 
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
-      logger.stepStart(0, failingStep);
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [, , , , logger, , , onStepStart] = args;
+      onStepStart?.(failingStep);
       logger.stepEnd(0, failingStep, 'failed', 5, 'boom');
       throw new Error('boom');
     });
@@ -115,11 +118,19 @@ describe('run — success/failure mapping', () => {
   });
 
   it('keeps earlier soft failures on a hard failure, with failedStep on the step that threw', async () => {
-    const softStep = { action: 'assert-equals' as const, soft: true };
-    const failingStep = { action: 'click' as const };
+    const softStep = {
+      action: 'assert-equals' as const,
+      argument: 'a',
+      target: 'b',
+      soft: true,
+    };
+    const failingStep = { action: 'click' as const, selector: '#x' };
 
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [, , , , logger, , , onStepStart] = args;
+      onStepStart?.(softStep);
       logger.stepEnd(0, softStep, 'soft-failed', 1, 'nope');
+      onStepStart?.(failingStep);
       logger.stepEnd(1, failingStep, 'failed', 5, 'boom');
       throw new Error('boom');
     });
@@ -135,11 +146,18 @@ describe('run — success/failure mapping', () => {
 });
 
 describe('run — soft failures', () => {
-  const softStep = { action: 'assert-equals' as const, soft: true };
-  const logStep = { action: 'log' as const };
+  const softStep = {
+    action: 'assert-equals' as const,
+    argument: 'a',
+    target: 'b',
+    soft: true,
+  };
+  const logStep = { action: 'log' as const, argument: 'hi' };
 
   it('returns failed for a soft-only run, pointing failedStep at that step', async () => {
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [, , page, browser, logger, , , onStepStart] = args;
+      onStepStart?.(softStep);
       logger.stepEnd(0, softStep, 'soft-failed', 1, 'nope');
       return Promise.resolve({ page, browser });
     });
@@ -153,8 +171,11 @@ describe('run — soft failures', () => {
   });
 
   it('lists only the soft-failed entries when other steps succeeded', async () => {
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [, , page, browser, logger, , , onStepStart] = args;
+      onStepStart?.(logStep);
       logger.stepEnd(0, logStep, 'success', 1);
+      onStepStart?.(softStep);
       logger.stepEnd(1, softStep, 'soft-failed', 1, 'nope');
       return Promise.resolve({ page, browser });
     });
@@ -168,21 +189,29 @@ describe('run — soft failures', () => {
     ]);
   });
 
-  // Pins a known limitation, not desired behaviour: a child's index is read against config.steps.
-  it('resolves failedStep to an unrelated top-level step for a nested soft failure', async () => {
-    const ifStep = { action: 'if' as const, steps: [softStep] };
+  it('points failedStep at the enclosing top-level step for a nested soft failure', async () => {
+    const ifStep: Step = {
+      action: 'if',
+      condition: { type: 'element-exists', selector: '#x' },
+      steps: [softStep],
+    };
 
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [, , page, browser, logger, , , onStepStart] = args;
+      onStepStart?.(logStep);
       logger.stepEnd(0, logStep, 'success', 1);
+      onStepStart?.(ifStep);
       logger.stepEnd(0, softStep, 'soft-failed', 1, 'nope'); // child index inside the if block
       logger.stepEnd(1, ifStep, 'success', 2);
+      onStepStart?.(logStep);
+      logger.stepEnd(2, logStep, 'success', 1);
       return Promise.resolve({ page, browser });
     });
 
-    const result = await run({ config: makeConfig({ steps: [logStep, ifStep] }) });
+    const result = await run({ config: makeConfig({ steps: [logStep, ifStep, logStep] }) });
 
     expect(result.status).toBe('failed');
-    expect(result.failedStep).toEqual(logStep);
+    expect(result.failedStep).toEqual(ifStep);
   });
 });
 
@@ -238,16 +267,23 @@ describe('run — loadConfig failure', () => {
 });
 
 describe('run — finally', () => {
-  const mainStep = { action: 'click' as const, label: 'main step' };
-  const cleanupStep = { action: 'click' as const, label: 'cleanup step' };
-  const softStep = { action: 'assert-equals' as const, soft: true };
+  const mainStep = { action: 'click' as const, selector: '#x', label: 'main step' };
+  const cleanupStep = { action: 'click' as const, selector: '#x', label: 'cleanup step' };
+  const softStep = {
+    action: 'assert-equals' as const,
+    argument: 'a',
+    target: 'b',
+    soft: true,
+  };
   const config = makeConfig({ steps: [mainStep], finally: [cleanupStep] });
 
   type Phase = (logger: Logger) => void;
 
   /** Fakes the main call then the finally call; a phase fails by throwing. */
   function fakePhases(main: Phase, cleanup: Phase): void {
-    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser, logger: Logger) => {
+    vi.mocked(executeSteps).mockImplementation((...args) => {
+      const [steps, , page, browser, logger, , , onStepStart] = args;
+      onStepStart?.(steps[0]);
       (steps === config.finally ? cleanup : main)(logger);
       return Promise.resolve({ page, browser });
     });
@@ -340,7 +376,9 @@ describe('run — finally', () => {
     const result = await run({ config });
 
     expect(result).toMatchObject({ status: 'failed', failedStep: null, finallyFailures: [] });
-    expect(console.error).toHaveBeenCalledWith('[waf] ERROR finally failed: BreakSignal');
+    expect(console.error).toHaveBeenCalledWith(
+      '[waf] ERROR finally failed: break is only allowed inside a loop',
+    );
   });
 
   it('lists finally steps under their own header in a dry run', async () => {
@@ -519,7 +557,9 @@ describe('run — late console errors', () => {
 
 describe('run — retry pre-flight', () => {
   it.each([false, true])('rejects a bad retry before running (dry-run %s)', async (dryRun) => {
-    const config = makeConfig({ finally: [{ action: 'type', retry: { times: 1 } }] });
+    const config = makeConfig({
+      finally: [{ action: 'hover', selector: '#x', retry: { times: 1 } }],
+    });
 
     const result = await run({ config, dryRun });
 
@@ -528,6 +568,50 @@ describe('run — retry pre-flight', () => {
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('Invalid retry: finally[0]: retry is only allowed on'),
     );
+  });
+});
+
+describe('run — shape pre-flight', () => {
+  it.each([false, true])(
+    'rejects a mistyped config before running (dry-run %s)',
+    async (dryRun) => {
+      const config = makeConfig({ steps: [{ action: 'clik' as never, selector: '#x' }] });
+
+      const result = await run({ config, dryRun });
+
+      expect(result).toMatchObject({ status: 'failed', failedStep: null, log: [] });
+      expect(executeSteps).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('steps[0]: unknown action "clik" (did you mean "click"?)'),
+      );
+    },
+  );
+});
+
+describe('run — break outside a loop', () => {
+  it('explains a break that reaches the top from a fragment', async () => {
+    vi.mocked(executeSteps).mockRejectedValue(new BreakSignal());
+
+    const result = await run({ config: makeConfig() });
+
+    expect(result.status).toBe('failed');
+    expect(console.error).toHaveBeenCalledWith('[waf] ERROR break is only allowed inside a loop');
+  });
+});
+
+describe('run — browsers left open', () => {
+  it.each(['success', 'failure'])('closes them after %s', async (outcome) => {
+    const close = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(executeSteps).mockImplementation((steps, context, page, browser) => {
+      context.trackBrowser({ close } as never);
+      return outcome === 'failure'
+        ? Promise.reject(new Error('boom'))
+        : Promise.resolve({ page, browser });
+    });
+
+    await run({ config: makeConfig() });
+
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 

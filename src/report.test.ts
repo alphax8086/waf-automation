@@ -98,6 +98,20 @@ describe('buildJUnitReport', () => {
     expectWellFormed(xml);
   });
 
+  it('reports a nested failure once, not again for each enclosing step', () => {
+    const nested = [
+      entry({ label: 'inner', status: 'failed', error: 'boom' }),
+      entry({ label: 'block', action: 'if', status: 'failed', error: 'boom', fromChild: true }),
+      entry({ label: 'outer', action: 'loop', status: 'failed', error: 'boom', fromChild: true }),
+    ];
+    const xml = buildJUnitReport(makeResult(nested), 's');
+
+    expect(xml).toContain('tests="1" failures="1"');
+    expect(xml).toContain('name="inner (click)"');
+    expect(xml).not.toContain('outer');
+    expectWellFormed(xml);
+  });
+
   it('maps each status to its element, with failed/soft-failed/ignored sharing <failure>', () => {
     const xml = buildJUnitReport(makeResult(log), 's');
 

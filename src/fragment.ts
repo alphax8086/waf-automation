@@ -1,6 +1,7 @@
 import type { Step, WafConfig } from './index';
 import { readConfigFile } from './loader';
 import { validateRetry } from './retry';
+import { validateFragmentShape } from './validate';
 import { walkSteps } from './walk-steps';
 
 export interface Fragment {
@@ -35,8 +36,8 @@ function containsUse(steps: unknown): boolean {
 
 /**
  * Loads a fragment file: `steps` and an optional `finally`.
- * Throws if the file cannot be read or parsed, has the wrong shape, contains a `use` step or has
- * an invalid `retry`.
+ * Throws if the file cannot be read or parsed, has the wrong shape, contains a `use` step, or
+ * has a step that `validateFragmentShape` or `validateRetry` rejects.
  */
 export async function loadFragment(filePath: string): Promise<Fragment> {
   const { parsed, resolved } = await readConfigFile(filePath);
@@ -57,6 +58,7 @@ export async function loadFragment(filePath: string): Promise<Fragment> {
     );
   }
 
+  validateFragmentShape(parsed, resolved);
   // the config's pre-flight check does not open fragments, and a bad `retry` could loop forever
   validateRetry(parsed, `Fragment "${resolved}": `);
 

@@ -3,7 +3,7 @@ import type { Step, WafConfig } from '../index';
 import type { RuntimeContext } from '../context';
 import type { Logger } from '../logger';
 import type { BrowserHandle } from './browser';
-import { browserOpen, browserClose } from './browser';
+import { browserOpen, browserClose, switchTab } from './browser';
 import { navigate, reload, goBack } from './navigation';
 import {
   click,
@@ -89,6 +89,11 @@ export async function dispatch(
     case 'browser-close':
       await browserClose(step, context, page, browser, logger);
       return {};
+
+    case 'switch-tab': {
+      const next = await switchTab(step, context, page, browser, logger);
+      return { browserHandle: { browser, page: next } };
+    }
 
     case 'navigate':
       await navigate(step, context, page, browser, logger);

@@ -5,19 +5,20 @@ import type { Logger } from '../logger';
 
 export class BreakSignal extends Error {
   constructor() {
-    super('BreakSignal');
+    super('break is only allowed inside a loop');
     this.name = 'BreakSignal';
   }
 }
 
 function requireContextValue(condition: Condition, context: RuntimeContext): unknown {
   const key = condition.key ?? '';
-  if (!context.has(key)) {
+  const { found, value } = context.lookup(key);
+  if (!found) {
     throw new Error(
       `Condition "${condition.type}" references context key "${key}" which has not been set`,
     );
   }
-  return context.get(key);
+  return value;
 }
 
 export async function evaluateCondition(

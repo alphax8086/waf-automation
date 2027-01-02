@@ -14,6 +14,7 @@
 - Reusable config fragments (`use`) with parameters and merged cleanup
 - Cleanup that always runs (`finally`), even after a failure
 - Session reuse (`storageState`) and direct cookie injection (`add-cookies`)
+- Strict config checking: a misspelled key or a missing field stops the run before the browser opens
 - Run-level network response watching, with fail/warn thresholds and an ignore list
 - Console/page error capture, optionally fatal
 - Failure evidence (screenshot + HTML + URL) saved automatically on a failing step
@@ -54,9 +55,29 @@ npm run build
 
 ## Quick start (CLI)
 
-```bash
-waf run --config configs/example.yaml
+Save this as `first-run.yaml`:
+
+```yaml
+name: first-run
+browser:
+  headless: true
+steps:
+  - action: browser-open
+    argument: https://news.ycombinator.com
+  - action: assert-visible
+    label: Stories are listed
+    selector: .athing
+finally:
+  - action: browser-close
 ```
+
+Then run it:
+
+```bash
+waf run --config first-run.yaml
+```
+
+A longer example, [`configs/example.yaml`](configs/example.yaml), is in the repository. It is not part of the npm package.
 
 Options:
 
@@ -70,7 +91,7 @@ waf run --config <path> --junit <file.xml>    Write the step log as JUnit XML
 
 `--report`/`--junit` are independent and optional; either, both, or neither can be passed. A report that fails to write (bad path, permissions) only prints a warning — it never changes the exit code.
 
-Sample output:
+Sample output (from `configs/example.yaml`):
 
 ```
 [waf] ✓ Open Hacker News (browser-open) 812ms
@@ -121,7 +142,8 @@ interface WafConfig {
     baseUrl?: string;             // relative URLs in browser-open/navigate resolve against this
     ignoreHTTPSErrors?: boolean;  // load pages with an invalid certificate (e.g. self-signed)
     failOnConsoleError?: boolean; // fail a step on console.error/an uncaught page error
-    defaultTimeout?: number;      // ms; fallback for any step with no timeout of its own
+    defaultTimeout?: number;      // ms; fallback for a step with no timeout of its own (not page loads)
+    dialogs?: "accept" | "dismiss"; // answer to alert/confirm/prompt, default dismiss — see below
   };
   variables?: Record<string, string>;  // seeds the runtime context
   network?: {                          // run-level response watch — see below
@@ -144,6 +166,7 @@ interface Step {
   target?: string;                 // context key to write a result into
   onError?: "fail" | "ignore";     // default fail
   timeout?: number;                // ms; overrides browser.defaultTimeout for this step
+  waitUntil?: "load" | "domcontentloaded" | "networkidle" | "commit"; // page loads only, default networkidle
   state?: "visible" | "hidden" | "attached" | "detached"; // wait-for-selector only
   retry?: { times: number; delayMs?: number };             // click/wait-for-* only — see below
   cookies?: Array<{                 // add-cookies only — see below
@@ -177,8 +200,8 @@ interface Condition {
     | "context-greater-than"
     | "context-contains";
   selector?: string;  // element-exists
-  key?: string;        // context-*: a context key that must already be set
-  value?: string | number;
+  key?: string;        // context-*: a key that must already be set, or a dot path (item.name)
+  value?: string | number | boolean;
 }
 
 interface RunResult {
@@ -201,24 +224,50 @@ interface StepLogEntry {
   error?: string;
   consoleErrors?: string[];
   phase: "main" | "finally";
+  fromChild?: true;   // the error came from a step nested inside this one, which has its own entry
 }
 ```
 
 Not every field applies to every action — the action reference below says which fields each one reads.
 
+## Config checking
+
+The whole config is checked before the browser opens, and by `--dry-run`. The problems are listed together:
+
+```
+[waf] ERROR Invalid config:
+  - netwrok: unknown key (did you mean "network"?)
+  - steps[1].arguement: unknown key (did you mean "argument"?)
+  - steps[1]: assert-text needs "argument"
+```
+
+The run fails on:
+
+- an unknown action or key, anywhere in the config
+- a field the action needs but does not have
+- a field the action does not use, such as `waitForResponse` on `select-option`
+- a value of the wrong type, such as an unquoted `argument: 123`
+- a `break` outside a `loop`, or a condition `loop` with no steps
+
+`label`, `onError`, `ifExists`, `timeout` and `selectorType` are accepted on every action.
+
+Tokens, `network`, `retry` and `defaultTimeout` are also checked up front, each with its own message.
+
+Top-level keys that start with `x-` are ignored, so you can keep YAML anchors there. A fragment gets the same check when its `use` step runs, because fragment files are not opened up front.
+
 ## Token interpolation
 
 Any `{{ctx.keyName}}` or `{{env.NAME}}` token inside `selector`, `argument`, `target`, `ifExists`, `condition.*`, a `use` step's `with` values, or an `add-cookies` cookie's `name`/`value`/`url`/`domain`/`path` is resolved before that step runs.
 
-- **`{{ctx.key}}`** reads the runtime context — values set via `variables` in the config, `store-value`/`scrape-*`/`generate-value` at runtime, a `loop`'s current `items` entry (bound under `as`, default `item` — e.g. `{{ctx.item.path}}`), or a `use` fragment's `with` params (bound under `param` — e.g. `{{ctx.param.email}}`). Supports dot-path traversal into stored objects/arrays (`{{ctx.scraped.0.title}}`). An exact flat key wins over dot-path traversal, so a stored key that itself contains a literal dot keeps working. An unresolved token is left as-is, with a warning.
+- **`{{ctx.key}}`** reads the runtime context — values set via `variables` in the config, `store-value`/`scrape-*`/`generate-value` at runtime, a `loop`'s current `items` entry (bound under `as`, default `item` — e.g. `{{ctx.item.path}}`), or a `use` fragment's `with` params (bound under `param` — e.g. `{{ctx.param.email}}`). Supports dot-path traversal into stored objects/arrays (`{{ctx.scraped.0.title}}`). An exact flat key wins over dot-path traversal, so a stored key that itself contains a literal dot keeps working. A token that cannot be resolved fails the step before it runs. `onError: ignore` applies to that failure as usual.
 - **`{{env.NAME}}`** reads `process.env.NAME`. **Every** `{{env.*}}` token referenced anywhere in the config is checked *before the browser opens* — a missing variable fails the run immediately, naming every missing variable at once, not one at a time. A value read from `env` is automatically masked everywhere it could otherwise show up (console output, `RunResult`, failure evidence) — see [Secret masking](#secret-masking).
 - A token found in a field that is **never** interpolated (e.g. inside `variables`, `browser.*`, a step `label`, `waitForResponse.*`, an `items` entry, an `assert-count` `op`) is rejected up front as a config error, rather than passing through as literal text.
 - Child steps (`steps`/`elseSteps` of `loop`/`if`/`if-else`, and a fragment's own steps) are interpolated lazily, right before each one runs — not all at once up front. The one exception is a fragment's `finally` steps: their tokens are resolved and frozen the moment the fragment finishes running (not when the cleanup eventually executes), so two different calls to the same fragment each clean up their own data instead of whichever call happened to run last.
-- **Quote non-string values in YAML.** `argument: true` or `argument: 123`, unquoted, parses as a boolean/number, not a string — and currently crashes with a confusing `str.replace is not a function` instead of a clear error (known issue; see `.claude/CONTEXT.md`). Always quote a value meant to be the string `"true"`/`"false"` or a numeric-looking string (e.g. `set-checked`'s `argument`, an `add-cookies` cookie `value`).
+- **Quote non-string values in YAML.** `argument: true` or `argument: 123`, unquoted, parses as a boolean/number, not a string, and is rejected as a config error. Quote any value meant to be text (e.g. `set-checked`'s `argument`, an `add-cookies` cookie `value`).
 
 ## Secret masking
 
-Any value resolved from `{{env.*}}` is automatically masked (`***`) in: console output, `RunResult` (`context`, `log[].error`, `log[].consoleErrors`, `networkEvents`), and failure-evidence HTML/URL files. Masking covers the exact value plus its common re-encodings: `encodeURIComponent`, `encodeURI`, form-urlencoded, JSON-escaped, and HTML text/attribute-escaped (both escaping orders a browser might produce). This is "common forms," not exhaustive — a value combining characters across two of those forms in a way none of them individually produces could still leak in a rare case.
+Any value resolved from `{{env.*}}` is automatically masked (`***`) in: console output, `RunResult` (`context`, `log[].error`, `log[].consoleErrors`, `networkEvents`), and failure-evidence HTML/URL files. Masking covers the exact value, the value without surrounding whitespace, and its common re-encodings: `encodeURIComponent`, `encodeURI`, form-urlencoded, JSON-escaped, and HTML text/attribute-escaped (both escaping orders a browser might produce). This is "common forms," not exhaustive — a value combining characters across two of those forms in a way none of them individually produces could still leak in a rare case.
 
 Two things masking does **not** cover:
 - A value that came from `{{ctx.*}}` only (not `env`) is never registered as a secret, even if it was originally scraped from a page or stored by an earlier step.
@@ -235,7 +284,7 @@ A run's overall `status` is `'failed'` if any of the following happened, and `'s
 
 `failedStep` always points at a step in `config.steps` (never at a `finally`/fragment-cleanup step) and is `null` whenever the only thing that failed was cleanup or a late network event. A `finally`/fragment-cleanup failure never changes `failedStep` — look at `finallyFailures` instead.
 
-**Known limitation:** for a *soft* failure logged inside a nested `loop`/`if`/`if-else` block, `failedStep` can resolve to the wrong top-level step (not just `null`) — the per-step index used to look it up isn't adjusted for nesting. `softFailures`/`finallyFailures` still carry the correct message either way.
+For a failure inside a `loop`/`if`/`if-else`/`use` block, `failedStep` is the top-level step that contains it.
 
 ## Action reference
 
@@ -243,16 +292,23 @@ A run's overall `status` is `'failed'` if any of the following happened, and `'s
 
 | Action | Fields read | Description |
 | --- | --- | --- |
-| `browser-open` | `argument` | Launches the browser per `config.browser`; navigates to `argument` if provided. Must be the first step. Attaches the `network`/console-error watchers before that first navigation. |
-| `browser-close` | — | Waits briefly for any still-in-flight watched request, then closes the browser. |
+| `browser-open` | `argument`, `waitUntil`, `timeout` | Launches the browser per `config.browser`; navigates to `argument` if provided. Must be the first step. Attaches the `network`/console-error watchers before that first navigation. |
+| `browser-close` | — | Waits briefly for any still-in-flight watched request, then closes the browser. Does nothing if no browser is open. |
+| `switch-tab` | `argument`, `timeout` | Moves the following steps to another tab. `latest` (the default) is the newest tab, and waits up to `timeout` (default 10000ms) for one to open. `first` is the original tab. Inside a `loop`/`if`/`if-else`/`use` block, the switch lasts only until the end of that block. |
+
+A browser that no step closed is closed when the run ends.
+
+`alert`, `confirm` and `prompt` dialogs are answered with `browser.dialogs`. The default is `dismiss` ("Cancel"), with a warning in the log. Set it to `accept` for a flow that has to confirm something, such as a delete. A "leave this page?" dialog is always accepted.
 
 ### Navigation
 
 | Action | Fields read | Description |
 | --- | --- | --- |
-| `navigate` | `argument` | `page.goto(argument)`, waits for network idle. `argument` resolves against `browser.baseUrl` if relative. |
-| `reload` | — | Reloads the current page. |
-| `go-back` | — | Navigates back in history. |
+| `navigate` | `argument`, `waitUntil`, `timeout` | `page.goto(argument)`. `argument` resolves against `browser.baseUrl` if relative. |
+| `reload` | `waitUntil`, `timeout` | Reloads the current page. |
+| `go-back` | `waitUntil`, `timeout` | Navigates back in history. |
+
+These three and `browser-open` wait for network idle by default. A page that keeps sending requests (polling, analytics) never goes idle, so the step times out. Use `waitUntil: load` there.
 
 ### Interaction
 
@@ -306,27 +362,29 @@ A run's overall `status` is `'failed'` if any of the following happened, and `'s
 | `break` | — | Exits the nearest enclosing `loop`. Outside any loop, this is a run-ending error, not a no-op. |
 | `use` | `file`, `with` | Loads a separate steps file (`steps` + optional `finally`), relative to **this config's own folder**, and runs its `steps` inline. `with` values are readable inside as `{{ctx.param.*}}`. See [Reusable fragments](#reusable-fragments-use). |
 
-`Condition.type` options: `element-exists` (selector present right now), `context-equals`/`context-greater-than`/`context-contains` (compares `ctx[key]` against `value`; throws if `key` was never set).
+`Condition.type` options: `element-exists` (selector present right now), `context-equals`/`context-greater-than`/`context-contains` (compares `ctx[key]` against `value`; throws if `key` was never set). `key` can be a dot path into a stored object, such as `item.name`.
 
 ### Assertions
 
 All seven throw a descriptive error on mismatch; with `soft: true`, a mismatch is logged as `soft-failed` instead of stopping the run (but still fails it overall — see [Run status](#run-status)). A config mistake (e.g. `assert-count` with no `op`) is **never** softened by `soft: true` — only a genuine assertion mismatch is.
+
+Every assertion except `assert-equals` keeps checking until it passes or `timeout` runs out (default 10000ms). A failing assertion therefore takes its full `timeout`; set a shorter one where you expect a quick answer.
 
 | Action | Fields read | Description |
 | --- | --- | --- |
 | `assert-text` | `selector`, `argument`, `mode`, `soft`, `timeout` | Checks trimmed text content against `argument`, using `mode` (default `contains`; also `equals`/`regex`). |
 | `assert-visible` | `selector`, `soft`, `timeout` | Asserts `selector` becomes visible within the timeout. |
 | `assert-not-exists` | `selector`, `soft`, `timeout` | Asserts `selector` is not (or no longer) attached. |
-| `assert-url` | `argument`, `mode`, `soft` | Checks the current page URL against `argument`, using `mode`. |
+| `assert-url` | `argument`, `mode`, `soft`, `timeout` | Checks the current page URL against `argument`, using `mode`. |
 | `assert-value` | `selector`, `argument`, `mode`, `soft`, `timeout` | Checks an input's value against `argument`, using `mode`. |
-| `assert-count` | `selector`, `argument`, `op`, `soft` | Compares the number of elements matching `selector` against `argument`, using `op` (`eq`/`gte`/`lte`, required). |
+| `assert-count` | `selector`, `argument`, `op`, `soft`, `timeout` | Compares the number of elements matching `selector` against `argument`, using `op` (`eq`/`gte`/`lte`, required). |
 | `assert-equals` | `argument`, `target`, `soft` | Compares `argument` (expected) with `target` (actual) — both are plain interpolated strings, no page access. |
 
 ### Network response waiting (per step)
 
 | Action modifier | Fields read | Description |
 | --- | --- | --- |
-| `waitForResponse` on `click`/`press-key` | `waitForResponse.{url,method,status,store}` | Waits for a response matching `url` (glob, `**`/`*`, or a `regex:<source>` prefix; the pattern must match the **whole** URL, query string included) and optional `method`, after triggering the click/key-press. With `status`, throws if the matched response's status differs. With `store`, saves `{ status, url, body }` (`body` parsed as JSON, `null` if it isn't) to context — stored *before* the status check, so a cleanup step can still read a failed response's body. Not combinable with `retry`. |
+| `waitForResponse` on `click`/`press-key` | `waitForResponse.{url,method,status,store}` | Waits for a response matching `url` (glob, `**`/`*`, or a `regex:<source>` prefix; the pattern must match the **whole** URL, query string included) and optional `method` (any case), after triggering the click/key-press. With `status`, throws if the matched response's status differs. With `store`, saves `{ status, url, body }` (`body` parsed as JSON, `null` if it isn't) to context — stored *before* the status check, so a cleanup step can still read a failed response's body. Not combinable with `retry`. |
 
 ### Session / cookies
 
@@ -343,7 +401,7 @@ Also at the config level: `browser.storageState` loads a saved session when `bro
 | --- | --- | --- |
 | `ifExists` | any action | Skip the step entirely (logged `skipped`, not a failure) unless this selector is **attached** to the DOM within `timeout` (default 2000ms, independent of `browser.defaultTimeout`). Checks DOM presence, not visibility. Only looks at the *current* page — a cleanup step relying on it after navigating away should `navigate` back first. An unresolved token left in `ifExists` after interpolation fails the step rather than being treated as "absent." No `selectorType` support. |
 | `retry` | `click`, `wait-for-selector`, `wait-for-navigation`, `wait-for-timeout` only | `{ times, delayMs? }` — retries the action up to `times` more times (so `times: 2` is up to 3 attempts total) after a failure, waiting `delayMs` between attempts. Never combinable with `waitForResponse`. Not safe for a non-idempotent click (can double-fire). Network/console/`ifExists` checks are never retried — only the action itself. |
-| `timeout` | most waits/interactions | Per-step override, in ms. Falls back to `browser.defaultTimeout`, then to each handler's own hardcoded floor. Applies separately to the wait *and* the action for handlers that do both (worst case per attempt: `timeout` for the wait, plus `timeout` again for the action) — except `navigate`/`reload`/`go-back`, the first navigation inside `browser-open`, and `wait-for-navigation` when both `timeout` and `defaultTimeout` are unset, which stay at Playwright's own ~30s default. |
+| `timeout` | most waits/interactions | Per-step override, in ms. Falls back to `browser.defaultTimeout`, then to each handler's own default. Applies separately to the wait *and* the action for handlers that do both (worst case per attempt: `timeout` for the wait, plus `timeout` again for the action). `browser-open`, `navigate`, `reload` and `go-back` ignore `defaultTimeout`: without their own `timeout` they keep Playwright's ~30s. `wait-for-navigation` uses ~30s when neither is set. |
 
 ## Reusable fragments (`use`)
 
@@ -379,7 +437,7 @@ steps:
 - A fragment's own `finally` is **not** run right after the fragment — it's queued and runs at the very end of the whole run, in the [cleanup order](#cleanup-finally) described below, even if the fragment's own steps later fail (a record a step partway through created still needs cleaning up). Its tokens are frozen at the moment it's queued, not re-resolved later.
 - A fragment's `finally` can't contain a `loop`/`if`/`if-else` block (it would need resolving in a way this doesn't support), and a fragment can't itself `use` another fragment.
 - A fragment used from *inside* the top-level `finally` can't have its own `finally` — there'd be nowhere left for those steps to queue onto.
-- A missing `{{env.*}}` referenced only inside a fragment file isn't caught by the pre-flight check (fragments aren't opened during pre-flight validation) — it surfaces at runtime instead, with the usual "leave as-is and warn" behavior.
+- A missing `{{env.*}}` referenced only inside a fragment file isn't caught by the pre-flight check (fragments aren't opened during pre-flight validation) — the step that uses it fails at runtime instead.
 - For a cleanup step that's a safety net (e.g. "delete this record, just in case it's still there"), use `ifExists` rather than `onError: ignore` — it skips cleanly instead of failing and being swallowed, and still shows up correctly if something is genuinely wrong.
 
 ## Looping over a list (`loop` with `items`)
@@ -417,7 +475,7 @@ finally:
 - Runs after `steps`, whether the run passed, failed, or had a soft assertion failure — using whatever browser/page the main run left open.
 - **Cleanup order:** every fragment's own queued `finally`, newest fragment call first, then the top-level `finally` last — so a login fragment's logout runs after everything that needed the session, and `browser-close` in the top-level `finally` runs after all of it. Put `browser-close` in `finally`, not in `steps` — if it's in `steps`, the fragment/top-level cleanup after it inherits an already-closed browser.
 - Each cleanup group runs as its own step sequence: a hard failure skips the *rest of that group* but not the other groups. Use `onError: ignore` (or better, `ifExists`) on an independent cleanup step so one failure doesn't skip steps after it in the same group.
-- A `{{ctx.*}}` token a cleanup step relies on, that the main run never got to set (because it failed first), stays unresolved — a cleanup selector should be specific enough that an unreplaced token can't accidentally match the wrong thing.
+- A `{{ctx.*}}` token a cleanup step relies on, that the main run never got to set (because it failed first), cannot be resolved, so that step fails. Add `ifExists` on an element that is only there when the cleanup is needed. A token inside `ifExists` itself must resolve too.
 
 ## Network watch
 
@@ -434,7 +492,7 @@ Things worth knowing:
 - **Attribution is approximate.** A response often arrives slightly after the step that triggered it has already finished; it gets attributed to whichever step is checked next, which is sometimes a later, unrelated step (even `browser-close` itself). The response's own `url`/`method`/`status` in `RunResult.networkEvents` always point at the real cause even when `stepLabel` doesn't.
 - A response arriving after the very last step of a phase (main steps, or a cleanup group) is swept up once at phase-end and still fails the run (an `ERROR network: ...` console line, no fabricated log entry) — this is why a run can report `0 failed` in the step counts yet still exit `1`.
 - `browser-close` waits up to 2 seconds for anything still in flight, best-effort — a request that hasn't started yet by then is still missed, and a long-polling/SSE page pays this wait every time it runs.
-- Popups and new tabs aren't watched. `requestfailed` (DNS/connection-level failures with no HTTP response) isn't covered by `network` at all — use `browser.failOnConsoleError` for those.
+- Popups and new tabs are watched too. `requestfailed` (DNS/connection-level failures with no HTTP response) isn't covered by `network` at all — use `browser.failOnConsoleError` for those.
 - A network failure inside a cleanup group skips the rest of that group, same as any other hard failure there.
 
 ## Console and page errors
@@ -448,7 +506,7 @@ Every `console.error` message and uncaught page exception is recorded on the ste
 
 Chromium also logs a failed HTTP request as a console error. The form that reports an HTTP status (`"...the server responded with a status of ..."`) is exempt from `failOnConsoleError` — that's `network`'s job, with its own thresholds and `ignore` list. A connection-level failure (`net::ERR_CONNECTION_REFUSED` and similar — `network` can't see these at all, since no response ever comes back) is **not** exempt, and `network.ignore` cannot exempt it either; a third-party resource that's blocked or unreachable (analytics, fonts) will fail a step under this flag with no way around it except turning the flag off. This exemption's exact wording is Chromium-specific and hasn't been verified on Firefox/WebKit.
 
-An error arriving after the last step of a phase is appended to the last log entry that ran, for visibility — it never retroactively fails anything there, unlike a late network failure. Popups aren't watched. A console failure inside a cleanup group skips the rest of that group, same as any other hard failure there.
+An error arriving after the last step of a phase is appended to the last log entry that ran, for visibility — it never retroactively fails anything there, unlike a late network failure. Popups and new tabs are covered too. A console failure inside a cleanup group skips the rest of that group, same as any other hard failure there.
 
 ## Failure evidence
 
@@ -467,13 +525,13 @@ waf run --config x.yaml --report result.json --junit result.xml
 ```
 
 - `--report` writes the full `RunResult` (already masked) as pretty-printed JSON — nothing new is computed, it's exactly what a library caller would get back from `run()`.
-- `--junit` writes one `<testcase>` per step-log entry (cleanup-phase entries included, so names can repeat if the same label is reused in both phases). `failed`/`soft-failed`/`ignored` all map to `<failure type="...">` — a dashboard sees every real failure, including ones `onError: ignore` swallowed, with `type` letting a consumer that cares filter them apart. `skipped` maps to `<skipped/>`. A run that fails before or outside any step (bad config, an unresolved `{{env.*}}`, a late network failure) gets one synthetic `run (waf)` failing testcase, so the XML's pass/fail reading always agrees with the process's exit code.
+- `--junit` writes one `<testcase>` per step-log entry (a failure inside a block is reported once, for the step that failed, not again for each block around it; cleanup-phase entries included, so names can repeat if the same label is reused in both phases). `failed`/`soft-failed`/`ignored` all map to `<failure type="...">` — a dashboard sees every real failure, including ones `onError: ignore` swallowed, with `type` letting a consumer that cares filter them apart. `skipped` maps to `<skipped/>`. A run that fails before or outside any step (bad config, an unresolved `{{env.*}}`, a late network failure) gets one synthetic `run (waf)` failing testcase, so the XML's pass/fail reading always agrees with the process's exit code.
 
 Both work in `--dry-run` mode (an empty, valid suite). A report write failure only warns — it never changes the exit code.
 
 ## Example: `configs/example.yaml`
 
-The bundled example scrapes the Hacker News front page and saves the results:
+This example is in the repository, not in the npm package. It scrapes the Hacker News front page and saves the results:
 
 1. `browser-open` → navigate to `news.ycombinator.com`
 2. `wait-for-selector` → wait for the story list
@@ -503,7 +561,8 @@ Project layout:
 src/
 ├── index.ts                Public API (run(), types)
 ├── cli.ts                  CLI entrypoint (commander)
-├── loader.ts                Config file parsing/validation (YAML + JSON)
+├── loader.ts                Config file parsing (YAML + JSON)
+├── validate.ts              Config and fragment checks: keys, required fields, value types
 ├── context.ts               RuntimeContext: {{ctx.*}} store, finally queue, network/console buffers
 ├── executor.ts               Recursive step runner, token interpolation, ifExists/timeout/network checks
 ├── logger.ts                 Structured per-step run logger, secret masking
@@ -516,7 +575,7 @@ src/
 ├── report.ts                   `--report`/`--junit` output builders
 └── actions/
     ├── index.ts              Action dispatcher (soft/retry/waitForResponse wrapping)
-    ├── browser.ts             browser-open, browser-close
+    ├── browser.ts             browser-open, browser-close, switch-tab
     ├── navigation.ts          navigate, reload, go-back
     ├── interaction.ts         click, type, clear, press-key, select-option, hover, scroll,
     │                          set-input-files, set-checked, scroll-into-view

@@ -40,7 +40,7 @@ export function buildResponseMatcher(
 ): (response: Response) => boolean {
   return (response) =>
     matchesUrlPattern(response.url(), spec.url) &&
-    (!spec.method || response.request().method() === spec.method);
+    (!spec.method || response.request().method().toUpperCase() === spec.method.toUpperCase());
 }
 
 /**

@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Tabs Page</title>
+  </head>
+  <body>
+    <h1 id="heading">Original tab</h1>
+    <!-- opens late, so the click has already returned -->
+    <button id="open" onclick="setTimeout(() => window.open('page-two.html'), 200)">Open</button>
+    <button
+      id="delete"
+      onclick="if (confirm('Delete it?')) document.getElementById('row').remove();"
+    >
+      Delete
+    </button>
+    <p id="row">A record</p>
+  </body>
+</html>

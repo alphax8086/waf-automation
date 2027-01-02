@@ -31,7 +31,13 @@ describe('failureDir against a real page', () => {
           { action: 'browser-open', argument: fixtureUrl },
           { action: 'type', selector: '#pw', argument: '{{env.WAF_EVIDENCE_SECRET}}' },
           { action: 'click', selector: '#submit' },
-          { action: 'assert-text', label: 'wrong text', selector: '#echo', argument: 'nope' },
+          {
+            action: 'assert-text',
+            label: 'wrong text',
+            selector: '#echo',
+            argument: 'nope',
+            timeout: 300,
+          },
         ],
       },
     });
