@@ -492,7 +492,7 @@ Things worth knowing:
 - **Attribution is approximate.** A response often arrives slightly after the step that triggered it has already finished; it gets attributed to whichever step is checked next, which is sometimes a later, unrelated step (even `browser-close` itself). The response's own `url`/`method`/`status` in `RunResult.networkEvents` always point at the real cause even when `stepLabel` doesn't.
 - A response arriving after the very last step of a phase (main steps, or a cleanup group) is swept up once at phase-end and still fails the run (an `ERROR network: ...` console line, no fabricated log entry) — this is why a run can report `0 failed` in the step counts yet still exit `1`.
 - `browser-close` waits up to 2 seconds for anything still in flight, best-effort — a request that hasn't started yet by then is still missed, and a long-polling/SSE page pays this wait every time it runs.
-- Popups and new tabs are watched too, but a response that arrives while the tab is still opening can be missed. `requestfailed` (DNS/connection-level failures with no HTTP response) isn't covered by `network` at all — use `browser.failOnConsoleError` for those.
+- Popups and new tabs are watched too. `requestfailed` (DNS/connection-level failures with no HTTP response) isn't covered by `network` at all — use `browser.failOnConsoleError` for those.
 - A network failure inside a cleanup group skips the rest of that group, same as any other hard failure there.
 
 ## Console and page errors

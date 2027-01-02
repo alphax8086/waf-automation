@@ -38,6 +38,15 @@ describe('validateConfigShape — valid configs', () => {
       [{ action: 'assert-count', selector: '#x', op: 'eq', argument: '{{ctx.n}}' }],
     ],
     ['scroll to the bottom', [{ action: 'scroll', argument: 'bottom' }]],
+    ['a count', [{ action: 'assert-count', selector: '#x', op: 'eq', argument: ' 5 ' }]],
+    [
+      'a number with a unit, where the action reads only the number',
+      [
+        { action: 'wait-for-timeout', argument: '500ms' },
+        { action: 'scroll', argument: '300px' },
+      ],
+    ],
+    ['a timeout of 0', [{ action: 'reload', timeout: 0 }]],
   ])('accepts %s', (_case, steps) => {
     expect(check(steps)).not.toThrow();
   });
@@ -93,6 +102,21 @@ describe('validateConfigShape — problems', () => {
       'a count that is not a number',
       { action: 'assert-count', selector: '#x', op: 'eq', argument: 'one' },
       'steps[0].argument: must be a number, got "one"',
+    ],
+    [
+      'a count with text after the number',
+      { action: 'assert-count', selector: '#x', op: 'eq', argument: '5 items' },
+      'steps[0].argument: must be a number, got "5 items"',
+    ],
+    [
+      'a blank count',
+      { action: 'assert-count', selector: '#x', op: 'eq', argument: ' ' },
+      'steps[0].argument: must be a number, got " "',
+    ],
+    [
+      'an infinite timeout',
+      { action: 'reload', timeout: Infinity },
+      'steps[0].timeout: must be a number of milliseconds',
     ],
     [
       'waitForResponse where it has no effect',

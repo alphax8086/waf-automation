@@ -23,7 +23,7 @@ const bool: Check = (value) => (typeof value === 'boolean' ? undefined : 'must b
 const list: Check = (value) => (Array.isArray(value) ? undefined : 'must be a list');
 const map: Check = (value) => (isRecord(value) ? undefined : 'must be a map of keys to values');
 const milliseconds: Check = (value) =>
-  typeof value === 'number' && value >= 0
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? undefined
     : 'must be a number of milliseconds, 0 or more';
 const oneOf =
@@ -297,8 +297,12 @@ function checkStep(step: unknown, path: string, breakAllowed: boolean, problems:
   }
   const argument = step['argument'];
   if (NUMERIC_ARGUMENT.has(action) && typeof argument === 'string' && !argument.includes('{{')) {
-    const valid = action === 'scroll' && argument === 'bottom';
-    if (!valid && Number.isNaN(parseFloat(argument))) {
+    // assert.ts is stricter than the other two, which take the number a text starts with
+    const invalid =
+      action === 'assert-count'
+        ? argument.trim() === '' || Number.isNaN(Number(argument))
+        : Number.isNaN(parseFloat(argument)) && !(action === 'scroll' && argument === 'bottom');
+    if (invalid) {
       problems.push(`${path}.argument: must be a number, got "${argument}"`);
     }
   }

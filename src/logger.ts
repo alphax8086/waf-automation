@@ -71,7 +71,8 @@ export class Logger {
     }
     // an unquoted YAML date; it has no keys of its own, so it would come out as {}
     if (value instanceof Date) {
-      return value.toISOString();
+      // `toISOString` throws on an invalid date
+      return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
     }
     if (typeof value === 'object' && value !== null) {
       return Object.fromEntries(

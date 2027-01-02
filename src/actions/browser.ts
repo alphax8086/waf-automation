@@ -1,6 +1,13 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { chromium, firefox, webkit, type Browser, type Page } from 'playwright';
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from 'playwright';
 import type { Step, WafConfig } from '../index';
 import { FAILED_LOAD_PREFIX, type RuntimeContext } from '../context';
 import type { Logger } from '../logger';
@@ -61,10 +68,9 @@ export async function browserOpen(
   let page: Page;
   try {
     const browserContext = await browser.newContext(contextOptions);
+    // on the context, as a popup can get its first response before there is a page to listen on
+    watchPages(browserContext, config, context, logger);
     page = await browserContext.newPage();
-    // before the first navigation, so its responses are watched too
-    watchPage(page, config, context, logger);
-    browserContext.on('page', (opened) => watchPage(opened, config, context, logger));
 
     if (step.argument) {
       logger.info(`Navigating to ${step.argument}`);
@@ -80,11 +86,16 @@ export async function browserOpen(
   return { browser, page };
 }
 
-/** Starts the network watch, console capture and dialog handling on a page or a tab it opens. */
-function watchPage(page: Page, config: WafConfig, context: RuntimeContext, logger: Logger): void {
-  watchNetwork(page, config.network, context);
+/** Starts the network watch, console capture and dialog handling for every page of the context. */
+function watchPages(
+  browserContext: BrowserContext,
+  config: WafConfig,
+  context: RuntimeContext,
+  logger: Logger,
+): void {
+  watchNetwork(browserContext, config.network, context);
   // recorded whatever the config says; `failOnConsoleError` is applied by the executor
-  page.on('console', (message) => {
+  browserContext.on('console', (message) => {
     if (message.type() !== 'error') {
       return;
     }
@@ -95,8 +106,10 @@ function watchPage(page: Page, config: WafConfig, context: RuntimeContext, logge
       text.startsWith(FAILED_LOAD_PREFIX) && url ? `${text} (${url})` : text,
     );
   });
-  page.on('pageerror', (error) => context.recordConsoleError(`page error: ${error.message}`));
-  page.on('dialog', (dialog) => {
+  browserContext.on('weberror', (webError) =>
+    context.recordConsoleError(`page error: ${webError.error().message}`),
+  );
+  browserContext.on('dialog', (dialog) => {
     // dismissing "leave this page?" would block the navigation that asked for it
     const leaving = dialog.type() === 'beforeunload';
     const accept = leaving || config.browser.dialogs === 'accept';

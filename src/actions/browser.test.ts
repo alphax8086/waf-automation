@@ -10,7 +10,7 @@ import { Logger } from '../logger';
 import type { Step, WafConfig } from '../index';
 
 vi.mock('playwright', () => {
-  const mockPage = { goto: vi.fn().mockResolvedValue(undefined), on: vi.fn() };
+  const mockPage = { goto: vi.fn().mockResolvedValue(undefined) };
   const mockContext = { newPage: vi.fn().mockResolvedValue(mockPage), on: vi.fn() };
   const mockBrowser = {
     newContext: vi.fn().mockResolvedValue(mockContext),
@@ -361,10 +361,35 @@ describe('browserClose', () => {
   });
 });
 
+describe('browserOpen — watching', () => {
+  it('listens once per event, before the first page opens', async () => {
+    const browser = await chromium.launch();
+    const browserContext = await browser.newContext();
+    await browserOpen({ action: 'browser-open' }, makeContext(), null, null, new Logger(), {
+      ...makeConfig(),
+      network: { failOn: '>=500' },
+    });
+
+    const on = vi.mocked(browserContext.on).mock;
+    expect(on.calls.map(([name]) => String(name)).sort()).toEqual([
+      'console',
+      'dialog',
+      'pageclose',
+      'request',
+      'requestfailed',
+      'requestfinished',
+      'response',
+      'weberror',
+    ]);
+    const [opened] = vi.mocked(browserContext.newPage).mock.invocationCallOrder;
+    expect(Math.max(...on.invocationCallOrder)).toBeLessThan(opened);
+  });
+});
+
 describe('dialogs', () => {
   async function answer(dialogs: WafConfig['browser']['dialogs'], type: string) {
     const browser = await chromium.launch();
-    const page = await (await browser.newContext()).newPage();
+    const browserContext = await browser.newContext();
     const logger = new Logger();
     const warn = vi.spyOn(logger, 'warn');
     await browserOpen(
@@ -375,7 +400,9 @@ describe('dialogs', () => {
       logger,
       makeConfig({ dialogs }),
     );
-    const handler = vi.mocked(page.on).mock.calls.find(([name]) => String(name) === 'dialog')?.[1];
+    const handler = vi
+      .mocked(browserContext.on)
+      .mock.calls.find(([name]) => String(name) === 'dialog')?.[1];
     const dialog = {
       type: () => type,
       message: () => 'Sure?',

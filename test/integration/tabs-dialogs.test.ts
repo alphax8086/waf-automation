@@ -1,4 +1,6 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
+import { createServer, type Server } from 'http';
+import type { AddressInfo } from 'net';
 import { chromium, type Browser } from 'playwright';
 import path from 'path';
 import { run } from '../../src/index';
@@ -55,6 +57,107 @@ describe('browser.dialogs', () => {
     expect(console.warn).toHaveBeenCalledWith(
       expect.stringContaining('Dismissed confirm dialog: "Delete it?"'),
     );
+  });
+});
+
+// real HTTP: a popup's first response has to arrive as it would from a site
+describe('popups are watched from their first response', () => {
+  const pages: Record<string, string> = {
+    '/': `<link rel="icon" href="data:,">
+      <button id="bad" onclick="window.open('/bad')">a</button>
+      <button id="logs" onclick="window.open('/logs')">b</button>
+      <button id="hangs" onclick="window.popup = window.open('/hangs')">c</button>
+      <button id="close" onclick="window.popup.close()">d</button>`,
+    '/logs': `<link rel="icon" href="data:,"><script>console.error('popup broke')</script>`,
+    // in a worker, as the browser itself ends the page's own requests when the tab closes
+    '/hangs': `<link rel="icon" href="data:,"><h1 hidden>Started</h1>
+      <script>
+        const code = "fetch('" + location.origin + "/never').then(() => postMessage(''))";
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        worker.onmessage = () => (document.querySelector('h1').hidden = false);
+      </script>`,
+  };
+  let server: Server;
+  let origin: string;
+  let hanging: number;
+
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      const url = request.url ?? '';
+      if (url === '/never') {
+        hanging++;
+        // started, so the popup can show that the request is out, but never finished
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write('x');
+        return;
+      }
+      response.writeHead(url in pages ? 200 : 500, { 'content-type': 'text/html' });
+      response.end(pages[url] ?? '<link rel="icon" href="data:,">');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  beforeEach(() => {
+    hanging = 0;
+  });
+
+  afterAll(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  function runPopup(steps: Step[]): Promise<RunResult> {
+    return run({
+      config: {
+        name: 'popups',
+        browser: { headless: true },
+        network: { failOn: '>=500' },
+        steps: [
+          { action: 'browser-open', argument: `${origin}/` },
+          ...steps,
+          { action: 'browser-close' },
+        ],
+      },
+    });
+  }
+
+  it('fails the run when the first document is a 500, recorded once', async () => {
+    const result = await runPopup([
+      { action: 'click', selector: '#bad' },
+      { action: 'wait-for-timeout', argument: '500' },
+    ]);
+
+    expect(result.status).toBe('failed');
+    expect(result.networkEvents).toEqual([
+      expect.objectContaining({ url: `${origin}/bad`, status: 500, severity: 'fail' }),
+    ]);
+  });
+
+  it('records a console error from the first script, once', async () => {
+    const result = await runPopup([
+      { action: 'click', selector: '#logs' },
+      { action: 'wait-for-timeout', argument: '500' },
+    ]);
+
+    expect(result.status).toBe('success');
+    expect(result.log.flatMap((l) => l.consoleErrors ?? [])).toEqual(['popup broke']);
+  });
+
+  it('does not wait for a request of a tab that has closed', async () => {
+    const result = await runPopup([
+      { action: 'click', selector: '#hangs' },
+      { action: 'switch-tab' },
+      { action: 'assert-visible', selector: 'h1' },
+      { action: 'switch-tab', argument: 'first' },
+      { action: 'click', selector: '#close' },
+      { action: 'wait-for-timeout', argument: '300' },
+    ]);
+
+    expect(result.status).toBe('success');
+    expect(hanging).toBe(1);
+    // the wait for requests in flight gives up after 2 seconds
+    expect(result.log.at(-1)).toMatchObject({ action: 'browser-close' });
+    expect(result.log.at(-1)?.durationMs).toBeLessThan(1500);
   });
 });
 

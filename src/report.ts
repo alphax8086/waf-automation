@@ -69,8 +69,10 @@ function runFailureCase(result: RunResult): string | undefined {
   return `<testcase name="run (waf)" time="0.000">\n      <failure message="${message}" type="failed">${message}</failure>\n    </testcase>`;
 }
 
-/** The step log as JUnit XML: one suite, times in seconds. One testcase per entry, except
- * blocks that failed only because a step inside them did. */
+/**
+ * The step log as JUnit XML: one suite, times in seconds. One testcase per entry, except
+ * blocks that failed only because a step inside them did.
+ */
 export function buildJUnitReport(result: RunResult, suiteName: string): string {
   // a block that only repeats its child's failure would count that failure again
   const entries = result.log.filter((entry) => !entry.fromChild);

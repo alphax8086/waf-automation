@@ -252,4 +252,8 @@ describe('Logger — redactValue edge cases', () => {
     const at = new Date('2026-01-02T03:04:05.000Z');
     expect(new Logger().redactValue({ at })).toEqual({ at: '2026-01-02T03:04:05.000Z' });
   });
+
+  it('does not throw on an invalid date', () => {
+    expect(new Logger().redactValue({ at: new Date('nope') })).toEqual({ at: 'Invalid Date' });
+  });
 });
